@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/EffectsEngine.h>
+#include <StarfieldDualSense/L2TriggerEffects.h>
 
 #include <chrono>
 #include <cstring>
@@ -60,10 +61,9 @@ namespace
 
     bool rev8Aim(const sds::TriggerEffect& effect)
     {
-        return effect.mode == sds::TriggerEffectMode::EffectEx &&
-               effect.startPosition == 72 && effect.keepEffect &&
-               effect.beginForce == 92 && effect.middleForce == 154 &&
-               effect.endForce == 138 && effect.frequency == 18;
+        return effect.mode == sds::TriggerEffectMode::WeaponBreak &&
+               effect.startPosition == 2 && effect.endPosition == 5 &&
+               effect.force == 4;
     }
 }
 
@@ -87,8 +87,8 @@ int main()
     state = engine.handle(event(sds::GameEventType::LandVehicleAuthorityAcquired, t0 + 3ms));
     expect(rev8Wall(state.output.rightTrigger),
         "trusted REV-8 authority establishes mounted-gun R2 baseline wall");
-    expect(off(state.output.leftTrigger),
-        "trusted REV-8 authority leaves L2 neutral until VehicleAim starts");
+    expect(rev8Aim(state.output.leftTrigger),
+        "trusted vehicle authority pre-arms Test E before VehicleAim starts");
     expect(!state.transientTriggerActive,
         "REV-8 baseline wall is persistent rather than transient");
 
@@ -98,7 +98,7 @@ int main()
 
     state = engine.handle(event(sds::GameEventType::LandVehicleAimStarted, t0 + 5ms));
     expect(rev8Aim(state.output.leftTrigger),
-        "trusted VehicleAim start establishes persistent slow-time L2 detent");
+        "VehicleAim start preserves the pre-armed Test E");
     expect(rev8Wall(state.output.rightTrigger),
         "L2 slow-time coexists with mounted-gun R2 baseline wall");
 
@@ -122,8 +122,8 @@ int main()
         "REV-8 gun recoil retires after authored deadline");
 
     state = engine.handle(event(sds::GameEventType::LandVehicleAimStopped, t0 + 90ms));
-    expect(off(state.output.leftTrigger) && rev8Wall(state.output.rightTrigger),
-        "VehicleAim stop clears L2 while preserving REV-8 R2 wall");
+    expect(rev8Aim(state.output.leftTrigger) && rev8Wall(state.output.rightTrigger),
+        "VehicleAim stop retains Test E and the unchanged R2 wall");
 
     state = engine.handle(event(sds::GameEventType::LandVehicleGunFired, t0 + 100ms));
     expect(rev8Gun(state.output.rightTrigger),
@@ -140,20 +140,20 @@ int main()
         "blocked DataMenu ignores trusted gun recoil presentation");
 
     state = engine.handle(menuEvent(sds::GameEventType::MenuClosed, "DataMenu", t0 + 104ms));
-    expect(rev8Wall(state.output.rightTrigger) && off(state.output.leftTrigger),
-        "DataMenu close restores only fresh-safe REV-8 R2 baseline, not stale aim/recoil");
+    expect(rev8Wall(state.output.rightTrigger) && rev8Aim(state.output.leftTrigger),
+        "DataMenu close restores persistent Test E and R2 baseline, not stale recoil");
     expect(!state.transientTriggerActive,
         "DataMenu close cannot resurrect stale REV-8 recoil transient");
 
     state = engine.handle(event(sds::GameEventType::LandVehicleAimStarted, t0 + 105ms));
     expect(rev8Aim(state.output.leftTrigger),
-        "fresh VehicleAim after menu close reacquires L2 detent");
+        "VehicleAim after menu close leaves Test E unchanged");
     state = engine.handle(menuEvent(sds::GameEventType::MenuOpened, "PauseMenu", t0 + 106ms));
     expect(off(state.output.leftTrigger) && off(state.output.rightTrigger),
         "PauseMenu hard-mutes both REV-8 triggers");
     state = engine.handle(menuEvent(sds::GameEventType::MenuClosed, "PauseMenu", t0 + 107ms));
-    expect(rev8Wall(state.output.rightTrigger) && off(state.output.leftTrigger),
-        "PauseMenu close restores baseline R2 only and requires fresh aim");
+    expect(rev8Wall(state.output.rightTrigger) && rev8Aim(state.output.leftTrigger),
+        "PauseMenu close restores Test E and baseline R2");
 
     state = engine.handle(event(sds::GameEventType::LandVehicleAimStarted, t0 + 108ms));
     expect(rev8Aim(state.output.leftTrigger),
@@ -166,8 +166,8 @@ int main()
         "LoadingMenu close cannot restore stale REV-8 production authority");
 
     state = engine.handle(event(sds::GameEventType::LandVehicleAuthorityAcquired, t0 + 111ms));
-    expect(rev8Wall(state.output.rightTrigger) && off(state.output.leftTrigger),
-        "fresh post-load Tier-A acquire restores baseline R2 only");
+    expect(rev8Wall(state.output.rightTrigger) && rev8Aim(state.output.leftTrigger),
+        "fresh post-load authority restores Test E and baseline R2");
 
     state = engine.handle(event(sds::GameEventType::LandVehicleAuthorityReleased, t0 + 112ms));
     expect(off(state.output.leftTrigger) && off(state.output.rightTrigger),
@@ -198,6 +198,39 @@ int main()
     state = engine.handle(event(sds::GameEventType::Shutdown, t0 + 123ms));
     expect(off(state.output.leftTrigger) && off(state.output.rightTrigger) && !state.transientTriggerActive,
         "shutdown leaves all REV-8 trigger state neutral");
+
+    // Separate scenario: L2-only menu and pause gating, with no R2 change.
+    sds::EffectsEngine extra;
+    using E = sds::GameEventType;
+    (void)extra.handle(event(E::LandVehicleContextEntered, t0));
+    (void)extra.handle(event(E::LandVehicleAuthorityAcquired, t0));
+    const auto r2Before = extra.state().output.rightTrigger;
+    expect(rev8Aim(extra.state().output.leftTrigger), "vehicle first pull pre-armed");
+    expect(off(extra.handle(menuEvent(E::MenuOpened, "InventoryMenu", t0)).output.leftTrigger),
+        "inventory mutes vehicle L2");
+    expect(extra.state().output.rightTrigger == r2Before, "L2-only inventory gate leaves R2 unchanged");
+    (void)extra.handle(event(E::GamePaused, t0));
+    expect(off(extra.handle(menuEvent(E::MenuClosed, "InventoryMenu", t0)).output.leftTrigger),
+        "pause keeps L2 neutral after menu closes");
+    expect(rev8Aim(extra.handle(event(E::GameUnpaused, t0)).output.leftTrigger),
+        "unpause pre-arms vehicle L2 again");
+    expect(extra.state().output.rightTrigger == r2Before, "L2-only pause leaves R2 unchanged");
+    auto settings = sds::ControllerLiveSettings{};
+    settings.triggerStrength = 0.5F;
+    (void)extra.applyLiveSettings(settings);
+    expect(extra.state().output.leftTrigger == sds::makeL2TriggerEffect(sds::L2TriggerProfile::Medium, 0.5F),
+        "vehicle L2 respects live trigger strength");
+    settings.adaptiveTriggers = false;
+    (void)extra.applyLiveSettings(settings);
+    expect(off(extra.tick(t0).output.leftTrigger), "disabled adaptive triggers stay neutral");
+    settings.adaptiveTriggers = true;
+    settings.triggerStrength = 1.0F;
+    (void)extra.applyLiveSettings(settings);
+    expect(rev8Aim(extra.state().output.leftTrigger), "reenable pre-arms without an aim event");
+    expect(off(extra.handle(event(E::LandVehicleAuthorityReleased, t0)).output.leftTrigger),
+        "authority release clears pre-armed L2");
+    expect(off(extra.handle(event(E::LandVehicleAimStarted, t0)).output.leftTrigger),
+        "stale aim cannot re-arm vehicle L2");
 
     return failures == 0 ? 0 : 1;
 }

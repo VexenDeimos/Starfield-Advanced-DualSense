@@ -47,7 +47,9 @@ namespace sds
         ContinuousResistance,
         SectionResistance,
         EffectEx,
-        Calibrate
+        Calibrate,
+        PositionalResistance,
+        WeaponBreak
     };
 
     struct TriggerEffect
@@ -61,6 +63,8 @@ namespace sds
         std::uint8_t middleForce{ 0 };
         std::uint8_t endForce{ 0 };
         std::uint8_t frequency{ 0 };
+        // Ten travel zones, each 0 (off) or 1..8 (resistance).
+        std::array<std::uint8_t, 10> resistanceZones{};
 
         friend constexpr bool operator==(const TriggerEffect&, const TriggerEffect&) = default;
     };
@@ -194,7 +198,10 @@ namespace sds
         ShipLaunchLandingLightbarStarted,
         ShipLaunchLandingLightbarStopped,
         ShipLightbarSeatEntered,
-        ShipLightbarSeatExited
+        ShipLightbarSeatExited,
+        L2WeaponUnequipped,
+        L2EquipmentSnapshot,
+        ShipL2WeaponFired
     };
 
     struct GameEvent
@@ -204,6 +211,8 @@ namespace sds
         std::uint32_t formId{ 0 };
         std::array<char, 96> text{};
         std::chrono::steady_clock::time_point when{ std::chrono::steady_clock::now() };
+        // Preserve raw equip identity for L2-only TOML aliases; R2 keeps text.
+        std::array<char, 96> l2Identity{};
     };
 
     struct DeviceIdentity

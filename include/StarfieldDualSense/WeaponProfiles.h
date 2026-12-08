@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -45,6 +46,12 @@ namespace sds
         Melee
     };
 
+    // L2 is independent of the existing R2/haptics weapon tuning.
+    enum class L2TriggerProfile : std::uint8_t
+    {
+        None, Light, Medium, Heavy, Extreme, Melee, ContinuousHeavy
+    };
+
     struct WeaponProfile
     {
         std::string_view name{};
@@ -62,6 +69,9 @@ namespace sds
     {
         std::size_t loaded{ 0 };
         std::size_t ignored{ 0 };
+        // Keep legacy feedback counts independent of explicit L2 overrides.
+        std::size_t l2Loaded{ 0 };
+        std::size_t l2Ignored{ 0 };
     };
 
     [[nodiscard]] std::span<const WeaponProfile> weaponProfiles() noexcept;
@@ -84,6 +94,12 @@ namespace sds
     [[nodiscard]]
     const WeaponProfile* findWeaponProfile(
         std::string_view identity) noexcept;
+    [[nodiscard]] L2TriggerProfile defaultL2TriggerProfile(const WeaponProfile& profile) noexcept;
+    [[nodiscard]] std::optional<L2TriggerProfile> parseL2TriggerProfile(std::string_view name) noexcept;
+    [[nodiscard]] std::optional<L2TriggerProfile> findCustomL2TriggerProfile(std::string_view identity) noexcept;
+    // nullopt = unidentified weapon, not unarmed; explicit None = disabled.
+    [[nodiscard]] std::optional<L2TriggerProfile> resolveL2TriggerProfile(
+        std::string_view identity, bool customAdaptiveTriggersEnabled = true) noexcept;
     [[nodiscard]] std::string_view weaponIntensityName(WeaponIntensity intensity) noexcept;
     [[nodiscard]] std::string_view weaponTriggerFamilyName(WeaponTriggerFamily family) noexcept;
 }

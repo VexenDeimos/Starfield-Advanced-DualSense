@@ -847,6 +847,24 @@ void sds::HidWriteTrace::start(void* nativeHandle, LogCallback log) noexcept
 {
     try {
         stop();
+
+        // Native output arbitration is only required inside Starfield.
+        // Standalone hardware tests must not hook their own HID writes.
+        const auto hostPath = modulePath(GetModuleHandleW(nullptr));
+        const auto separator = hostPath.find_last_of(L"\\/");
+        const auto hostName = hostPath.substr(
+            separator == std::wstring::npos ? 0 : separator + 1);
+
+        if (CompareStringOrdinal(
+                hostName.c_str(), -1,
+                L"Starfield.exe", -1,
+                TRUE) != CSTR_EQUAL) {
+            if (log) {
+                log("HID arbitration: skipped outside Starfield.exe");
+            }
+            return;
+        }
+
         HANDLE ownHandle = static_cast<HANDLE>(nativeHandle);
         if (!ownHandle || ownHandle == INVALID_HANDLE_VALUE) {
             return;

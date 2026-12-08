@@ -1090,6 +1090,13 @@ target("sds-wwise-vorbis-decode-tests", function()
         "src/core/StbVorbisImpl.cpp")
 end)
 
+target("sds-v090-l2-profile-tests", function()
+    set_kind("binary")
+    set_default(false)
+    add_includedirs("include")
+    add_files("tests/V090L2ProfileTest.cpp", "src/core/WeaponProfiles.cpp")
+end)
+
 target("sds-core-tests", function()
     set_kind("binary")
     add_packages("zlib")
@@ -2399,4 +2406,43 @@ target("sds-v081-ship-engine-haptics-tests", function()
         "tests/V081ShipEngineHapticsModeTest.cpp",
         "src/core/Config.cpp",
         "src/core/SettingsService.cpp")
+end)
+
+-- SAD v0.9.0 L2 protocol and isolated hardware audition.
+target("sds-v090-l2-effect-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V090L2EffectTest.cpp", "src/core/DualSenseReports.cpp", "src/core/BluetoothDualSenseReports.cpp", "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp")
+end)
+
+if is_plat("windows") then
+    target("sds-v090-l2-hardware-test", function()
+        set_kind("binary")
+        set_default(false)
+        set_languages("c++23")
+        add_includedirs("include")
+        add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
+        add_syslinks("hid", "setupapi", "bthprops")
+        add_files(
+            "tests/V090L2HardwareTest.cpp",
+            "src/windows/NativeUsbBackend.cpp",
+            "src/windows/NativeBluetoothBackend.cpp",
+            "src/windows/HidWriteTrace.cpp",
+            "src/core/BluetoothDualSenseReports.cpp",
+            "src/core/DualSenseReports.cpp",
+            "src/core/DeviceClassifier.cpp",
+            "src/core/Touchpad.cpp")
+    end)
+end
+
+
+-- SAD v090 independent ship triggers
+target("sds-v090-ship-dual-trigger-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V090ShipDualTriggerTest.cpp", "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp")
 end)

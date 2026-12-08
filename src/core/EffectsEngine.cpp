@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/EffectsEngine.h>
+#include <StarfieldDualSense/L2TriggerEffects.h>
 #include <StarfieldDualSense/SustainedFireLiveness.h>
 
 #include <algorithm>
@@ -84,6 +85,21 @@ namespace
         return { begin, length };
     }
 
+    std::uint32_t onFootL2MenuBit(std::string_view menu) noexcept
+    {
+        constexpr std::string_view menus[]{
+            "MainMenu", "LoadingMenu", "PauseMenu", "DataMenu", "InventoryMenu",
+            "FavoritesMenu", "GalaxyStarMapMenu", "MapMenu", "DialogueMenu",
+            "ContainerMenu", "BarterMenu", "CraftingMenu", "MessageBoxMenu",
+            "SleepWaitMenu", "LockpickingMenu", "PhotoModeMenu", "SettingsMenu",
+            "ShipBuilderMenu", "ShipEditorMenu", "ResearchMenu", "WorkshopMenu"
+        };
+        for (unsigned i = 0; i < sizeof(menus) / sizeof(menus[0]); ++i) {
+            if (menus[i] == menu) return 1u << i;
+        }
+        return 0;
+    }
+
     std::uint8_t shipBlockingMenuBit(std::string_view menu) noexcept
     {
         if (menu == "DataMenu") {
@@ -155,10 +171,12 @@ bool sds::EffectsEngine::applyLiveSettings(
         _state.transientTriggerActive = false;
         _state.transientUntil = {};
         _shipEMTriggerRefreshPhase = ShipEMTriggerRefreshPhase::None;
+        clearShipL2();
     } else if (adaptiveChanged || customAdaptiveChanged || strengthChanged) {
         restorePersistentTrigger();
     }
 
+    refreshOnFootL2();
     return true;
 }
 
@@ -510,19 +528,15 @@ sds::TriggerEffect sds::EffectsEngine::landVehicleGunFireTrigger() const noexcep
 
 sds::TriggerEffect sds::EffectsEngine::landVehicleAimTrigger() const noexcept
 {
-    if (!_config.adaptiveTriggers) {
+    // Pre-arm L2 before VehicleAim starts. Use the existing trusted ground
+    // vehicle authority, not raw input or an on-foot equipment snapshot.
+    if (!_landVehicleContextActive || !_landVehicleProductionActive ||
+        _shipPilotActive || _shipLaunchLandingHapticsActive ||
+        _landVehicleBlockingMenuMask != 0 || _l2BlockingMenus != 0 ||
+        _l2Paused || !_config.adaptiveTriggers) {
         return {};
     }
-
-    TriggerEffect effect{};
-    effect.mode = TriggerEffectMode::EffectEx;
-    effect.startPosition = 72;
-    effect.keepEffect = true;
-    effect.beginForce = scaledByte(92, _config.triggerStrength);
-    effect.middleForce = scaledByte(154, _config.triggerStrength);
-    effect.endForce = scaledByte(138, _config.triggerStrength);
-    effect.frequency = 18;
-    return effect;
+    return makeL2TriggerEffect(L2TriggerProfile::Medium, _config.triggerStrength);
 }
 
 sds::TriggerEffect sds::EffectsEngine::sustainedFireTrigger() const noexcept
@@ -600,6 +614,10 @@ void sds::EffectsEngine::clearOnFootPersistentState() noexcept
     _weaponEquipped = false;
     _customWeaponEquipped = false;
     _weaponProfile = nullptr;
+    _l2EquipmentKnown = false;
+    _l2WeaponFormId = 0;
+    _l2Profile = L2TriggerProfile::None;
+    _l2Custom = false;
     _rightTriggerInput = 0;
     _rightTriggerPressed = false;
     _sustainedFireActive = false;
@@ -626,6 +644,75 @@ void sds::EffectsEngine::clearLandVehicleProductionState() noexcept
     _state.transientUntil = {};
 }
 
+// SAD v090 independent ship triggers: independent pulse/lease and EM rearm.
+void sds::EffectsEngine::clearShipL2() noexcept
+{
+    _shipL2Family = 0;
+    _shipL2Pressed = false;
+    _shipL2Deadline = {};
+    _shipL2EMRearmed = true;
+    _shipL2EMPhase = ShipEMTriggerRefreshPhase::None;
+}
+
+void sds::EffectsEngine::refreshShipL2() noexcept
+{
+    if (!_shipPilotActive || _shipLaunchLandingHapticsActive) return;
+    if (_shipBlockingMenuMask != 0 || _l2Paused || _l2BlockingMenus != 0 || !_config.adaptiveTriggers) {
+        _state.output.leftTrigger = {};
+        return;
+    }
+    if (_shipL2EMPhase != ShipEMTriggerRefreshPhase::None) {
+        _state.output.leftTrigger = {};
+        return;
+    }
+    if (_shipL2Deadline != std::chrono::steady_clock::time_point{}) {
+        switch (_shipL2Family) {
+        case 1: _state.output.leftTrigger = shipBallisticFireTrigger(); return;
+        case 2: _state.output.leftTrigger = shipLaserFireTrigger(); return;
+        case 3: _state.output.leftTrigger = shipParticleFireTrigger(); return;
+        case 4: _state.output.leftTrigger = shipMissileFireTrigger(); return;
+        case 5: _state.output.leftTrigger = shipEMFireTrigger(); return;
+        default: break;
+        }
+    }
+    _state.output.leftTrigger = _shipL2Family == 1 ?
+        shipBallisticWallTrigger() : shipPrimaryFireWallTrigger();
+}
+
+sds::EffectState sds::EffectsEngine::handleShipLeftTriggerInput(
+    std::uint8_t value, std::chrono::steady_clock::time_point) noexcept
+{
+    if (_shipPilotActive && !_shipLaunchLandingHapticsActive) {
+        if (value <= 48u) _shipL2EMRearmed = true;
+        if (value >= 24u) _shipL2Pressed = true;
+        else if (value <= 12u && _shipL2Pressed) {
+            _shipL2Pressed = false;
+            if (_shipL2Family == 2) _shipL2Deadline = {};
+        }
+        refreshShipL2();
+    }
+    return _state;
+}
+
+void sds::EffectsEngine::refreshOnFootL2() noexcept
+{
+    // Ship/cinematic ownership is unchanged. Ground vehicles use the same
+    // approved Test E on every refresh, including live settings and menus.
+    if (_shipLaunchLandingHapticsActive) return;
+    if (_shipPilotActive) { refreshShipL2(); return; }
+    if (_landVehicleContextActive || _landVehicleProductionActive) {
+        _state.output.leftTrigger = landVehicleAimTrigger();
+        return;
+    }
+    if (_persistentContextSuppressed || !_l2EquipmentKnown || _l2Paused ||
+        _l2BlockingMenus != 0 || !_config.adaptiveTriggers ||
+        (_l2Custom && !_config.customWeaponAdaptiveTriggersEnabled)) {
+        _state.output.leftTrigger = {};
+        return;
+    }
+    _state.output.leftTrigger = makeL2TriggerEffect(_l2Profile, _config.triggerStrength);
+}
+
 void sds::EffectsEngine::restorePersistentTrigger() noexcept
 {
     if (_shipLaunchLandingHapticsActive) {
@@ -649,6 +736,7 @@ void sds::EffectsEngine::restorePersistentTrigger() noexcept
             _state.output.rightTrigger = _shipR2BallisticConfirmed ?
                 shipBallisticWallTrigger() : shipPrimaryFireWallTrigger();
         }
+        refreshShipL2();
         return;
     }
     if (_landVehicleProductionActive && _landVehicleContextActive) {
@@ -656,11 +744,12 @@ void sds::EffectsEngine::restorePersistentTrigger() noexcept
             _state.output.leftTrigger = {};
             _state.output.rightTrigger = {};
         } else {
-            _state.output.leftTrigger = _landVehicleAimActive ? landVehicleAimTrigger() : TriggerEffect{};
+            _state.output.leftTrigger = landVehicleAimTrigger();
             _state.output.rightTrigger = landVehiclePrimaryFireWallTrigger();
         }
         return;
     }
+    refreshOnFootL2();
     if (_persistentContextSuppressed || !_weaponEquipped) {
         _state.output.rightTrigger = {};
         return;
@@ -748,13 +837,23 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         }
         break;
 
-    case GameEventType::WeaponEquipped:
+    case GameEventType::WeaponEquipped: {
         if (_persistentContextSuppressed) {
             break;
         }
         _weaponEquipped = true;
         _customWeaponEquipped = isCustomWeaponProfileMatch(eventIdentity(event));
         _weaponProfile = findWeaponProfile(eventIdentity(event));
+        _l2WeaponFormId = event.formId;
+        _l2EquipmentKnown = true;
+        const auto l2End = std::find(event.l2Identity.begin(), event.l2Identity.end(), '\0');
+        const auto l2Identity = event.l2Identity[0] ?
+            std::string_view(event.l2Identity.data(), static_cast<std::size_t>(l2End - event.l2Identity.begin())) :
+            eventIdentity(event);
+        _l2Custom = _customWeaponEquipped || findCustomL2TriggerProfile(l2Identity).has_value();
+        _l2Profile = resolveL2TriggerProfile(l2Identity).value_or(
+            (l2Identity == "Unarmed" || eventIdentity(event) == "Unarmed") ? L2TriggerProfile::Melee :
+            (_weaponProfile ? defaultL2TriggerProfile(*_weaponProfile) : L2TriggerProfile::Medium));
         // A weapon swap must always terminate any previous recoil/beam effect
         // so the newly equipped weapon immediately owns its matrix wall.
         _sustainedFireActive = false;
@@ -765,6 +864,47 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         _eonPendingUntil = {};
         restorePersistentTrigger();
         break;
+    }
+
+    case GameEventType::L2WeaponUnequipped:
+        // Unrelated inventory items and delayed unequip notifications for a
+        // different weapon must not clear the newly equipped L2 profile.
+        if (!_persistentContextSuppressed && _l2WeaponFormId != 0 &&
+            event.formId == _l2WeaponFormId) {
+            _l2WeaponFormId = 0;
+            _l2EquipmentKnown = true;
+            _l2Profile = L2TriggerProfile::Melee;
+            _l2Custom = false;
+        }
+        break;
+
+    case GameEventType::L2EquipmentSnapshot: {
+        // Independent of R2 and all existing equip/haptic/speaker state.
+        // The snapshot has formId zero ONLY for a valid, empty weapon slot.
+        if (_persistentContextSuppressed || _shipPilotActive ||
+            _shipLaunchLandingHapticsActive || _landVehicleContextActive ||
+            _landVehicleProductionActive ||
+            (_l2BlockingMenus & (onFootL2MenuBit("MainMenu") |
+                                 onFootL2MenuBit("LoadingMenu"))) != 0) {
+            break;
+        }
+        if (_l2EquipmentKnown && _l2WeaponFormId == event.formId) {
+            break;
+        }
+        _l2EquipmentKnown = true;
+        _l2WeaponFormId = event.formId;
+        if (!event.formId) {
+            _l2Profile = L2TriggerProfile::Melee;
+            _l2Custom = false;
+        } else {
+            const auto identity = eventIdentity(event);
+            _l2Custom = isCustomWeaponProfileMatch(identity) ||
+                findCustomL2TriggerProfile(identity).has_value();
+            _l2Profile = resolveL2TriggerProfile(identity).value_or(
+                L2TriggerProfile::Medium);
+        }
+        break;
+    }
 
     case GameEventType::WeaponFired:
         // This event reaches the engine only from a confirmed Starfield
@@ -889,6 +1029,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
     case GameEventType::ShipLaunchLandingHapticsStarted:
         if (_config.adaptiveTriggers) {
             _shipLaunchLandingHapticsActive = true;
+            clearShipL2();
             _shipEMTriggerRefreshPhase = ShipEMTriggerRefreshPhase::None;
             _shipLaserActive = false;
             _shipLaserLeaseDeadline = {};
@@ -900,10 +1041,29 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
 
     case GameEventType::ShipLaunchLandingHapticsStopped:
         _shipLaunchLandingHapticsActive = false;
+        clearShipL2();
         _state.output.leftTrigger = {};
         _state.transientTriggerActive = false;
         _state.transientUntil = {};
         restorePersistentTrigger();
+        break;
+
+    case GameEventType::ShipL2WeaponFired:
+        if (_shipPilotActive && !_shipLaunchLandingHapticsActive &&
+            _shipBlockingMenuMask == 0 && !_l2Paused && _l2BlockingMenus == 0 && _config.adaptiveTriggers &&
+            event.value >= 1.0F && event.value <= 5.0F) {
+            _shipL2Family = static_cast<unsigned>(event.value);
+            constexpr unsigned durations[]{0, 45, 250, 60, 105, 90};
+            _shipL2Deadline = event.when + std::chrono::milliseconds(durations[_shipL2Family]);
+            _shipL2EMPhase = ShipEMTriggerRefreshPhase::None;
+            if (_shipL2Family == 5) {
+                if (!_shipL2EMRearmed) {
+                    _shipL2Deadline = {};
+                    _shipL2EMPhase = ShipEMTriggerRefreshPhase::NeutralFrameQueued;
+                }
+                _shipL2EMRearmed = false;
+            }
+        }
         break;
 
     case GameEventType::ShipBallisticWeaponFired:
@@ -1000,6 +1160,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         clearLandVehicleProductionState();
         _landVehicleBlockingMenuMask = 0;
         _shipPilotActive = true;
+        clearShipL2();
         _shipLightbarSeatActive = true;
         _shipHealthValid = false;
         _shipHealthRatio = 1.0F;
@@ -1018,6 +1179,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
     case GameEventType::ShipPilotExited:
         if (_shipPilotActive) {
             _shipPilotActive = false;
+            clearShipL2();
             _shipR2BallisticConfirmed = false;
             _shipLaserActive = false;
             _shipLaserLeaseDeadline = {};
@@ -1097,7 +1259,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
     case GameEventType::LandVehicleAimStopped:
         if (_landVehicleProductionActive && _landVehicleContextActive && !_shipPilotActive) {
             _landVehicleAimActive = false;
-            _state.output.leftTrigger = {};
+            _state.output.leftTrigger = landVehicleAimTrigger();
         }
         break;
 
@@ -1115,8 +1277,10 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         clearLandVehicleProductionState();
         _landVehicleBlockingMenuMask = 0;
         _shipPilotActive = false;
+        clearShipL2();
         _landVehicleContextActive = false;
         _shipLaunchLandingHapticsActive = false;
+        clearShipL2();
         _shipR2BallisticConfirmed = false;
         _shipLaserActive = false;
         _shipLaserLeaseDeadline = {};
@@ -1127,8 +1291,24 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         clearOnFootPersistentState();
         break;
 
+    case GameEventType::GamePaused:
+        _l2Paused = true;
+        clearShipL2();
+        break;
+    case GameEventType::GameUnpaused:
+        _l2Paused = false;
+        break;
+
     case GameEventType::MenuOpened: {
         const auto identity = eventIdentity(event);
+        _l2BlockingMenus |= onFootL2MenuBit(identity);
+        if (identity == "MainMenu" || identity == "LoadingMenu") {
+            // Reinitialize L2 from the next valid equipment snapshot after loading.
+            _l2EquipmentKnown = false;
+            _l2WeaponFormId = 0;
+            _l2Profile = L2TriggerProfile::None;
+            _l2Custom = false;
+        }
 
         if (identity == "MainMenu") {
             _shipLightbarSeatActive = false;
@@ -1145,6 +1325,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         const auto shipBit = shipBlockingMenuBit(identity);
         if ((_shipPilotActive || _shipLaunchLandingHapticsActive) && shipBit != 0) {
             _shipBlockingMenuMask = static_cast<std::uint8_t>(_shipBlockingMenuMask | shipBit);
+            clearShipL2();
             _shipLaserActive = false;
             _shipLaserLeaseDeadline = {};
             _shipEMTriggerRefreshPhase = ShipEMTriggerRefreshPhase::None;
@@ -1173,6 +1354,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
 
     case GameEventType::MenuClosed: {
         const auto identity = eventIdentity(event);
+        _l2BlockingMenus &= ~onFootL2MenuBit(identity);
         const auto shipBit = shipBlockingMenuBit(identity);
         if ((_shipPilotActive || _shipLaunchLandingHapticsActive) && shipBit != 0) {
             _shipBlockingMenuMask = static_cast<std::uint8_t>(_shipBlockingMenuMask & ~shipBit);
@@ -1203,8 +1385,10 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         _landVehicleBlockingMenuMask = 0;
         _landVehicleProductionEpoch = 0;
         _shipPilotActive = false;
+        clearShipL2();
         _landVehicleContextActive = false;
         _shipLaunchLandingHapticsActive = false;
+        clearShipL2();
         _shipR2BallisticConfirmed = false;
         _shipLaserActive = false;
         _shipLaserLeaseDeadline = {};
@@ -1215,6 +1399,12 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         _weaponEquipped = false;
         _customWeaponEquipped = false;
         _weaponProfile = nullptr;
+        _l2EquipmentKnown = false;
+        _l2WeaponFormId = 0;
+        _l2Profile = L2TriggerProfile::None;
+        _l2Custom = false;
+        _l2Paused = false;
+        _l2BlockingMenus = 0;
         _rightTriggerInput = 0;
         _rightTriggerPressed = false;
         _sustainedFireActive = false;
@@ -1229,6 +1419,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         break;
     }
 
+    refreshOnFootL2();
     return _state;
 }
 
@@ -1524,5 +1715,14 @@ sds::EffectState sds::EffectsEngine::tick(std::chrono::steady_clock::time_point 
         _state.transientTriggerActive = false;
         restorePersistentTrigger();
     }
+    if (_shipL2EMPhase == ShipEMTriggerRefreshPhase::NeutralFrameQueued) {
+        _shipL2EMPhase = ShipEMTriggerRefreshPhase::RetriggerReady;
+    } else if (_shipL2EMPhase == ShipEMTriggerRefreshPhase::RetriggerReady) {
+        _shipL2EMPhase = ShipEMTriggerRefreshPhase::None;
+        _shipL2Deadline = now + std::chrono::milliseconds(90);
+    }
+    if (_shipL2Deadline != std::chrono::steady_clock::time_point{} && now >= _shipL2Deadline)
+        _shipL2Deadline = {};
+    refreshOnFootL2();
     return _state;
 }

@@ -81,5 +81,44 @@ int main()
     expect(gate.observeAimSemantic(false) == LandVehicleAction::None,
         "reset clears aim state and authority");
 
+    // Aimed firing uses native shot audio even if VehicleFireWeapon vanishes.
+    LandVehicleActionGate aimed;
+    const auto t1 = t0 + 1s;
+    constexpr auto rocket = sds::kLandVehicleDeimogGunFireEventId;
+    constexpr auto laser = sds::kLandVehicleGunFireEventId;
+    expect(aimed.observeAimedGunWwise(rocket, t1) == LandVehicleAction::None,
+        "aimed recoil requires vehicle authority");
+    aimed.setAuthority(true, 10);
+    expect(aimed.observeAimedGunWwise(rocket, t1) == LandVehicleAction::None,
+        "no aimed fallback without aim");
+    (void)aimed.observeAimSemantic(true);
+    expect(aimed.observeAimedGunWwise(0x12345678u, t1) == LandVehicleAction::None,
+        "unrelated Wwise cannot trigger aimed recoil");
+    expect(aimed.observeAimedGunWwise(rocket, t1) == LandVehicleAction::GunFired,
+        "Deimog exact rocket event restores recoil without VehicleFireWeapon");
+    expect(aimed.observeFireSemantic(true, t1 + 1ms) == LandVehicleAction::None,
+        "aimed fire semantic cannot duplicate Wwise kick");
+    expect(aimed.observeAimedGunWwise(rocket, t1 + 2ms) == LandVehicleAction::None,
+        "duplicate native shot inside pulse is suppressed");
+    expect(aimed.observeWwise(laser, t1 + 80ms) == LandVehicleAction::None,
+        "legacy correlation cannot duplicate aimed recoil");
+    expect(aimed.observeAimedGunWwise(rocket, t1 + 800ms) == LandVehicleAction::GunFired,
+        "next Deimog shot works without fire semantic");
+    expect(aimed.observeAimedGunWwise(laser, t1 + 1600ms) == LandVehicleAction::GunFired,
+        "REV-8 exact gun event is accepted while aiming");
+    (void)aimed.observeAimSemantic(false);
+    expect(aimed.observeAimedGunWwise(rocket, t1 + 2s) == LandVehicleAction::None,
+        "aim release disables fallback");
+    expect(aimed.observeFireSemantic(true, t1 + 2s) == LandVehicleAction::GunFired,
+        "normal first-shot behavior restored immediately");
+    (void)aimed.observeAimSemantic(true);
+    aimed.setAuthority(true, 11);
+    expect(aimed.observeAimedGunWwise(rocket, t1 + 3s) == LandVehicleAction::None,
+        "authority epoch change clears aim fallback");
+    (void)aimed.observeAimSemantic(true);
+    aimed.setAuthority(false, 0);
+    expect(aimed.observeAimedGunWwise(laser, t1 + 4s) == LandVehicleAction::None,
+        "authority release prevents stale aimed recoil");
+
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

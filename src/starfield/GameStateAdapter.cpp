@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/GameStateAdapter.h>
+#include <StarfieldDualSense/ShipDualTriggerRouter.h>
 #include <StarfieldDualSense/HapticTypes.h>
 #include <StarfieldDualSense/InputDiagnostics.h>
 #include <StarfieldDualSense/MeleeEventDiagnostic.h>
@@ -8,6 +9,8 @@
 
 #include <RE/A/ActorValueInfo.h>
 #include <RE/B/BSLock.h>
+#include <RE/B/BGSInventoryItem.h>
+#include <RE/B/BGSInventoryList.h>
 
 #include <REL/ASM.h>
 #include <REL/Trampoline.h>
@@ -1385,6 +1388,18 @@ bool sds::GameStateAdapter::registerSinks()
     }
 
     _registered = true;
+    // Only the new L2 path consumes the native unequip notification.
+    // Never invoke an event getter with an unresolved (zero) relocation ID.
+    if constexpr (RE::ID::TESEquipEvent::GetEventSource.id() != 0) {
+        if (auto* source = RE::TESEquipEvent::GetEventSource()) {
+            source->RegisterSink(static_cast<RE::BSTEventSink<RE::TESEquipEvent>*>(this));
+            _l2EquipSource = source;
+            log("L2: native weapon unequip sink registered");
+        }
+    }
+    if (!_l2EquipSource) {
+        log("L2: native weapon unequip source unavailable");
+    }
     _nextHealthPoll = std::chrono::steady_clock::now();
     // CommonLibSF declares WeaponFiredEvent for this runtime, but its Address
     // Library relocation is ID 0. Calling GetEventSource() would terminate
@@ -1445,6 +1460,15 @@ void sds::GameStateAdapter::unregisterSinks() noexcept
 
     _fireMarkerCapture.disarm();
     clearFireMarkerSinks();
+
+    if (_l2EquipSource) {
+        try {
+            _l2EquipSource->UnregisterSink(static_cast<RE::BSTEventSink<RE::TESEquipEvent>*>(this));
+        } catch (...) {
+            // Teardown must remain fail-soft.
+        }
+        _l2EquipSource = nullptr;
+    }
 
     try {
         if (auto* source = RE::ActorItemEquipped::Event::GetEventSource()) {
@@ -2302,6 +2326,23 @@ void sds::GameStateAdapter::observeSemanticButton(
                     g_bluetoothPhysicalBridgeActive.load(std::memory_order_acquire) ? "Bluetooth" : "USB-or-inactive",
                     static_cast<unsigned>(button->timeCode));
                 log(mapped);
+            }
+        }
+
+        // SAD v090 independent ship triggers: only resolved native weapon
+        // actions establish input authority. R1/thrusters are unrelated.
+        if (button->deviceType == RE::InputEvent::DeviceType::kGamepad) {
+            auto side = sds::ShipTriggerSide::None;
+            if (std::strcmp(userEvent, "WeaponGroup2") == 0 && button->idCode == 9u)
+                side = sds::ShipTriggerSide::Left;
+            else if (std::strcmp(userEvent, "WeaponGroup1") == 0 && button->idCode == 10u)
+                side = sds::ShipTriggerSide::Right;
+            else if (std::strncmp(userEvent, "WeaponGroup", 11) == 0)
+                side = sds::ShipTriggerSide::Other;
+            if (side != sds::ShipTriggerSide::None) {
+                sds::shipDualTriggerRouter().input(side,
+                    !button->disabled && button->value > 0.0F,
+                    std::chrono::steady_clock::now());
             }
         }
 
@@ -5504,6 +5545,55 @@ void sds::GameStateAdapter::pollHealth()
     }
     const float ratio = *ratioValue;
 
+    // Reconcile only L2 from the actual equipped inventory. The existing
+    // health poll already requires a valid player and a readable gameplay
+    // state. Do not create a new relocation, hook or worker thread.
+    if (now >= _nextL2EquipmentPoll) {
+        _nextL2EquipmentPoll = now + std::chrono::milliseconds(500);
+        GameEvent snapshot{};
+        snapshot.type = GameEventType::L2EquipmentSnapshot;
+        snapshot.when = now;
+        bool valid = false;
+        {
+            // Use the same inventory read-lock pattern as CommonLibSF's
+            // TESObjectREFR::ForEachInventoryItem. No raw offset access.
+            const auto inventory = player->inventoryList.LockRead();
+            if (*inventory) {
+                valid = true;
+                for (const auto& item : inventory->data) {
+                    if (!item.object || !item.IsEquipped() ||
+                        item.object->GetFormType() != RE::FormType::kWEAP) {
+                        continue;
+                    }
+                    // A transient multiple-weapon state is ambiguous: leave
+                    // the current effect alone and retry next poll.
+                    if (snapshot.formId) {
+                        valid = false;
+                        break;
+                    }
+                    snapshot.formId = item.object->GetFormID();
+                    if (!snapshot.formId) {
+                        valid = false;
+                        break;
+                    }
+                    const auto* weapon = static_cast<const RE::TESObjectWEAP*>(item.object);
+                    const char* editorId = item.object->GetFormEditorID();
+                    const char* fullName = weapon->GetFullName();
+                    std::string identity;
+                    if (editorId && *editorId) identity += editorId;
+                    if (fullName && *fullName) {
+                        if (!identity.empty()) identity += '|';
+                        identity += fullName;
+                    }
+                    copyText(snapshot, identity);
+                }
+            }
+        }
+        // Emit outside the read lock. No equipped weapon in a valid inventory
+        // means unarmed, rather than an unknown or unavailable inventory.
+        if (valid) (void)emit(snapshot);
+    }
+
     if (_incomingDamageDiagnosticEnabled) {
         std::optional<IncomingDamageConfirmation> confirmation;
         std::optional<IncomingDamageFallbackConfirmation> fallbackConfirmation;
@@ -5600,6 +5690,24 @@ void sds::GameStateAdapter::pollHealth()
 }
 
 RE::BSEventNotifyControl sds::GameStateAdapter::ProcessEvent(
+    const RE::TESEquipEvent& event,
+    RE::BSTEventSource<RE::TESEquipEvent>*)
+{
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    if (!player || event.actor.get() != player || event.equipped || !event.baseObject) {
+        return RE::BSEventNotifyControl::kContinue;
+    }
+    // The effects engine matches the form ID against its currently equipped
+    // L2 weapon. No form lookup and no change to existing equip/R2 handlers.
+    GameEvent normalized{};
+    normalized.type = GameEventType::L2WeaponUnequipped;
+    normalized.formId = event.baseObject;
+    normalized.when = std::chrono::steady_clock::now();
+    (void)emit(normalized);
+    return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl sds::GameStateAdapter::ProcessEvent(
     const RE::ActorItemEquipped::Event& event,
     RE::BSTEventSource<RE::ActorItemEquipped::Event>*)
 {
@@ -5639,6 +5747,8 @@ RE::BSEventNotifyControl sds::GameStateAdapter::ProcessEvent(
         profile && !customProfile
             ? profile->name
             : std::string_view(identity));
+    const auto l2IdentityLength = std::min(identity.size(), normalized.l2Identity.size() - 1);
+    std::copy_n(identity.begin(), l2IdentityLength, normalized.l2Identity.begin());
 
     disarmTargetHitDiagnostic();
     disarmTESHitDiagnostic();

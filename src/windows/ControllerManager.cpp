@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/ControllerManager.h>
+#include <StarfieldDualSense/ShipDualTriggerRouter.h>
 
 #include <StarfieldDualSense/EffectsEngine.h>
 #include <StarfieldDualSense/Touchpad.h>
@@ -667,6 +668,7 @@ void sds::ControllerManager::run() noexcept
             }
 
             if (!backend->connected()) {
+                shipDualTriggerRouter().disconnect();
                 clearObservedR2();
                 clearBluetoothRumbleState();
                 clearLatestBluetoothInput();
@@ -1078,7 +1080,12 @@ void sds::ControllerManager::run() noexcept
                             }
                         }
 
+                        shipDualTriggerRouter().physical(ShipTriggerSide::Left, input->l2, now);
+                        shipDualTriggerRouter().physical(ShipTriggerSide::Right, input->r2, now);
                         if (live.adaptiveTriggers && caps.adaptiveTriggers) {
+                            const auto beforeLeft = effects.state().output;
+                            (void)effects.handleShipLeftTriggerInput(input->l2, now);
+                            if (!sameOutput(beforeLeft, effects.state().output)) stateChanged = true;
                             // Quantize analog motion to 16 buckets before asking the
                             // effects engine to reshape a charge wall. Press/release
                             // thresholds are still handled with hysteresis inside the engine.

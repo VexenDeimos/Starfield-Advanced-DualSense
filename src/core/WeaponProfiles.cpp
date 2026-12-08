@@ -239,6 +239,7 @@ namespace
     {
         std::string normalizedEditorId{};
         const WeaponProfile* profile{ nullptr };
+        std::optional<L2TriggerProfile> l2{};
     };
 
     using CustomWeaponAliasList =
@@ -333,11 +334,15 @@ sds::CustomWeaponProfileConfigResult
         bool inCustomWeaponBlock = false;
         std::string editorId;
         std::string feedbackProfileName;
+        std::string l2ProfileName;
+        bool l2Specified = false;
 
         const auto clearPending =
             [&]() {
                 editorId.clear();
                 feedbackProfileName.clear();
+                l2ProfileName.clear();
+                l2Specified = false;
             };
 
         const auto commitPending =
@@ -347,24 +352,25 @@ sds::CustomWeaponProfileConfigResult
                     return;
                 }
 
-                // ControllerFeedbackProfile is optional so a block can be
-                // speaker-only without counting as an invalid feedback entry.
-                if (feedbackProfileName.empty()) {
+                // L2-only and speaker-only blocks must not alter legacy
+                // R2/haptics feedback counts or alias resolution.
+                if (feedbackProfileName.empty() && !l2Specified) {
                     clearPending();
                     return;
                 }
 
-                const auto normalizedEditorId =
-                    normalizeIdentity(editorId);
+                const auto normalizedEditorId = normalizeIdentity(editorId);
+                const auto* profile = feedbackProfileName.empty() ? nullptr :
+                    findBuiltInWeaponProfileExact(feedbackProfileName);
+                auto l2 = l2Specified ? parseL2TriggerProfile(l2ProfileName) : std::nullopt;
 
-                const auto* profile =
-                    findBuiltInWeaponProfileExact(
-                        feedbackProfileName);
-
-                if (
-                    normalizedEditorId.empty() ||
-                    !profile) {
+                if (!feedbackProfileName.empty() && (normalizedEditorId.empty() || !profile)) {
                     ++result.ignored;
+                }
+                if (l2Specified && (normalizedEditorId.empty() || !l2)) {
+                    ++result.l2Ignored;
+                }
+                if (normalizedEditorId.empty() || (!profile && !l2)) {
                     clearPending();
                     return;
                 }
@@ -380,12 +386,14 @@ sds::CustomWeaponProfileConfigResult
                         });
 
                 if (existing != aliases.end()) {
-                    existing->profile = profile;
+                    if (profile) existing->profile = profile;
+                    if (l2) existing->l2 = l2;
                 } else {
                     aliases.push_back(
                         CustomWeaponAlias{
                             normalizedEditorId,
-                            profile
+                            profile,
+                            l2
                         });
                 }
 
@@ -478,13 +486,18 @@ sds::CustomWeaponProfileConfigResult
 
                 feedbackProfileName =
                     std::string(value);
+            } else if (key == "L2TriggerProfile") {
+                l2ProfileName = std::string(value);
+                l2Specified = true;
             }
         }
 
         commitPending();
 
-        result.loaded =
-            aliases.size();
+        result.loaded = static_cast<std::size_t>(std::count_if(
+            aliases.begin(), aliases.end(), [](const auto& alias) { return alias.profile != nullptr; }));
+        result.l2Loaded = static_cast<std::size_t>(std::count_if(
+            aliases.begin(), aliases.end(), [](const auto& alias) { return alias.l2.has_value(); }));
 
         g_customWeaponAliases.store(
             std::make_shared<
@@ -493,6 +506,7 @@ sds::CustomWeaponProfileConfigResult
             std::memory_order_release);
     } catch (...) {
         result.loaded = 0;
+        result.l2Loaded = 0;
 
         g_customWeaponAliases.store(
             {},
@@ -516,9 +530,8 @@ std::size_t
         g_customWeaponAliases.load(
             std::memory_order_acquire);
 
-    return aliases ?
-        aliases->size() :
-        0u;
+    return aliases ? static_cast<std::size_t>(std::count_if(
+        aliases->begin(), aliases->end(), [](const auto& alias) { return alias.profile != nullptr; })) : 0u;
 }
 
 bool sds::isCustomWeaponProfileMatch(
@@ -541,6 +554,62 @@ const sds::WeaponProfile*
 
     return
         findBuiltInWeaponProfile(identity);
+}
+
+sds::L2TriggerProfile sds::defaultL2TriggerProfile(const WeaponProfile& profile) noexcept
+{
+    // The named exceptions and family defaults below preserve all 15
+    // hardware observations. Other weapons are provisional SAD defaults.
+    if (profile.name == "Magshot") return L2TriggerProfile::Light;
+    if (profile.name == "Cutter") return L2TriggerProfile::ContinuousHeavy;
+    if (profile.name == "Microgun") return L2TriggerProfile::Extreme;
+    if (profile.name == "Magsniper" || profile.name == "Magstorm") return L2TriggerProfile::Heavy;
+    if (profile.name == "Solstice" || profile.name == "Novalight" ||
+        profile.name == "Va'ruun Starshard") return L2TriggerProfile::Light;
+    switch (profile.triggerFamily) {
+    case WeaponTriggerFamily::BallisticHandgun: return L2TriggerProfile::Light;
+    case WeaponTriggerFamily::PrecisionBallistic:
+    case WeaponTriggerFamily::HeavyBallistic: return L2TriggerProfile::Heavy;
+    case WeaponTriggerFamily::Melee: return L2TriggerProfile::Melee;
+    case WeaponTriggerFamily::SustainedEnergy: return L2TriggerProfile::Medium;
+    default: return L2TriggerProfile::Medium;
+    }
+}
+
+std::optional<sds::L2TriggerProfile> sds::parseL2TriggerProfile(std::string_view name) noexcept
+{
+    // Exact documented tokens. An invalid value is not the same as None.
+    if (name == "None") return L2TriggerProfile::None;
+    if (name == "Light") return L2TriggerProfile::Light;
+    if (name == "Medium") return L2TriggerProfile::Medium;
+    if (name == "Heavy") return L2TriggerProfile::Heavy;
+    if (name == "Extreme") return L2TriggerProfile::Extreme;
+    if (name == "Melee") return L2TriggerProfile::Melee;
+    if (name == "ContinuousHeavy") return L2TriggerProfile::ContinuousHeavy;
+    return std::nullopt;
+}
+
+std::optional<sds::L2TriggerProfile> sds::findCustomL2TriggerProfile(std::string_view identity) noexcept
+{
+    if (!g_customWeaponsEnabled.load(std::memory_order_acquire)) return std::nullopt;
+    const auto aliases = g_customWeaponAliases.load(std::memory_order_acquire);
+    if (!aliases) return std::nullopt;
+    for (const auto& alias : *aliases) {
+        if (alias.l2 && customEditorIdMatchesIdentity(alias.normalizedEditorId, identity)) return alias.l2;
+    }
+    return std::nullopt;
+}
+
+std::optional<sds::L2TriggerProfile> sds::resolveL2TriggerProfile(
+    std::string_view identity, bool customAdaptiveTriggersEnabled) noexcept
+{
+    const auto customL2 = findCustomL2TriggerProfile(identity);
+    const auto* customFeedback = findCustomWeaponProfile(identity);
+    if (!customAdaptiveTriggersEnabled && (customL2 || customFeedback)) return L2TriggerProfile::None;
+    if (customL2) return customL2;
+    if (customFeedback) return defaultL2TriggerProfile(*customFeedback);
+    if (const auto* profile = findBuiltInWeaponProfile(identity)) return defaultL2TriggerProfile(*profile);
+    return std::nullopt;
 }
 
 std::string_view sds::weaponIntensityName(WeaponIntensity intensity) noexcept

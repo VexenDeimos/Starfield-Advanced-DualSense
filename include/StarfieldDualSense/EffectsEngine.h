@@ -16,6 +16,7 @@ namespace sds
         [[nodiscard]] bool applyLiveSettings(const ControllerLiveSettings& settings) noexcept;
 
         [[nodiscard]] EffectState handle(const GameEvent& event) noexcept;
+        [[nodiscard]] EffectState handleShipLeftTriggerInput(std::uint8_t value, std::chrono::steady_clock::time_point now) noexcept;
         [[nodiscard]] EffectState handleRightTriggerInput(
             std::uint8_t value,
             std::chrono::steady_clock::time_point now) noexcept;
@@ -62,6 +63,9 @@ namespace sds
         [[nodiscard]] TriggerEffect landVehicleAimTrigger() const noexcept;
         [[nodiscard]] std::chrono::milliseconds firePulseDuration() const noexcept;
         void restorePersistentTrigger() noexcept;
+        void refreshOnFootL2() noexcept;
+        void refreshShipL2() noexcept;
+        void clearShipL2() noexcept;
         void clearOnFootPersistentState() noexcept;
         void clearLandVehicleProductionState() noexcept;
 
@@ -94,6 +98,11 @@ namespace sds
         std::chrono::steady_clock::time_point _landVehicleGunRecoilDeadline{};
         bool _persistentContextSuppressed{ false };
         bool _shipR2BallisticConfirmed{ false };
+        unsigned _shipL2Family{ 0 };
+        bool _shipL2Pressed{ false };
+        std::chrono::steady_clock::time_point _shipL2Deadline{};
+        bool _shipL2EMRearmed{ true };
+        ShipEMTriggerRefreshPhase _shipL2EMPhase{ ShipEMTriggerRefreshPhase::None };
         bool _shipLaserActive{ false };
         std::chrono::steady_clock::time_point _shipLaserLeaseDeadline{};
         std::uint8_t _shipBlockingMenuMask{ 0 };
@@ -101,6 +110,12 @@ namespace sds
         bool _shipLaunchLandingHapticsActive{ false };
         ShipEMTriggerRefreshPhase _shipEMTriggerRefreshPhase{ ShipEMTriggerRefreshPhase::None };
         const WeaponProfile* _weaponProfile{ nullptr };
+        L2TriggerProfile _l2Profile{ L2TriggerProfile::None };
+        std::uint32_t _l2WeaponFormId{ 0 };
+        bool _l2EquipmentKnown{ false };
+        bool _l2Custom{ false };
+        bool _l2Paused{ false };
+        std::uint32_t _l2BlockingMenus{ 0 };
         std::uint8_t _rightTriggerInput{ 0 };
         bool _rightTriggerPressed{ false };
         bool _sustainedFireActive{ false };

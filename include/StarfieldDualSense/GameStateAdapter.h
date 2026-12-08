@@ -63,6 +63,7 @@ namespace sds
 
     class GameStateAdapter final :
         public RE::BSTEventSink<RE::ActorItemEquipped::Event>,
+        public RE::BSTEventSink<RE::TESEquipEvent>,
         public RE::BSTEventSink<RE::BSAnimationGraphEvent>,
         public RE::BSTEventSink<RE::TargetHitEvent>,
         public RE::BSTEventSink<RE::TESHitEvent>,
@@ -120,6 +121,9 @@ namespace sds
         RE::BSEventNotifyControl ProcessEvent(
             const RE::ActorItemEquipped::Event& event,
             RE::BSTEventSource<RE::ActorItemEquipped::Event>* source) override;
+        RE::BSEventNotifyControl ProcessEvent(
+            const RE::TESEquipEvent& event,
+            RE::BSTEventSource<RE::TESEquipEvent>* source) override;
         RE::BSEventNotifyControl ProcessEvent(
             const RE::BSAnimationGraphEvent& event,
             RE::BSTEventSource<RE::BSAnimationGraphEvent>* source) override;
@@ -181,6 +185,7 @@ namespace sds
         bool _incomingDamageDiagnosticEnabled{ false };
         bool _tesHitSessionDiscoveryAttempted{ false };
         bool _registered{ false };
+        RE::BSTEventSource<RE::TESEquipEvent>* _l2EquipSource{ nullptr };
         std::atomic_bool _mainMenuOpen{ false };
         static constexpr std::size_t kMaxFireMarkerSources = 8;
         std::mutex _fireMarkerGraphMutex{};
@@ -247,6 +252,7 @@ namespace sds
         bool _hudMenuOpen{ false };
         float _lastHealthRatio{ -1.0F };
         std::chrono::steady_clock::time_point _nextHealthPoll{};
+        std::chrono::steady_clock::time_point _nextL2EquipmentPoll{};
         NativeInputSequencer _nativeInputSequencer{};
         bool _pendingPhotoMode{ false };
         bool _monocleOpen{ false };

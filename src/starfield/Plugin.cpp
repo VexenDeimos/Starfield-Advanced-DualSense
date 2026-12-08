@@ -1,3 +1,4 @@
+#include <StarfieldDualSense/ShipDualTriggerRouter.h>
 #include <StarfieldDualSense/BoostpackFeedbackAuthority.h>
 #include <StarfieldDualSense/OnFootLandingGate.h>
 #include <StarfieldDualSense/LandVehicleSpeakerAudio.h>
@@ -1721,7 +1722,18 @@ if (connected && g_controller->bluetoothTransport()) {
         sds::LandVehicleAction productionAction = sds::LandVehicleAction::None;
         {
             std::scoped_lock lock(g_landVehicleActionGateMutex);
-            productionAction = g_landVehicleActionGate.observeWwise(observation.eventId, observation.when);
+            // Only a successful native shot PostEvent can drive the aimed
+            // fallback. Never synthesize recoil from L2 or raw R2 travel.
+            static_assert(sds::kLandVehicleDeimogGunFireEventId == sds::kDeimogRocketLaunchEventId);
+            if (observation.callsiteRva == 0xF1C21Du &&
+                observation.returnedPlayingId != 0 &&
+                observation.externalCount == 0 && !observation.hasExternalSources) {
+                productionAction = g_landVehicleActionGate.observeAimedGunWwise(
+                    observation.eventId, observation.when);
+            }
+            if (productionAction == sds::LandVehicleAction::None) {
+                productionAction = g_landVehicleActionGate.observeWwise(observation.eventId, observation.when);
+            }
         }
         if (productionAction == sds::LandVehicleAction::GunFired && g_eventRouter) {
             sds::GameEvent event{};
@@ -1904,6 +1916,7 @@ if (connected && g_controller->bluetoothTransport()) {
         }
 
         const auto now = std::chrono::steady_clock::now();
+        sds::shipDualTriggerRouter().setCinematic(false);
         g_shipLaunchLandingStartedAtUs.store(0, std::memory_order_release);
         g_shipTakeoffFirstFaderClosed.store(false, std::memory_order_release);
         g_shipTakeoffBoundaryObserved.store(false, std::memory_order_release);
@@ -1936,6 +1949,7 @@ if (connected && g_controller->bluetoothTransport()) {
         }
 
         const auto now = std::chrono::steady_clock::now();
+        sds::shipDualTriggerRouter().setCinematic(true);
         g_shipLaunchLandingStartedAtUs.store(steadyMicros(now), std::memory_order_release);
         g_shipTakeoffFirstFaderClosed.store(false, std::memory_order_release);
         g_shipTakeoffBoundaryObserved.store(false, std::memory_order_release);
@@ -2135,6 +2149,52 @@ if (connected && g_controller->bluetoothTransport()) {
             action == sds::AutoRivetChargeAction::Start ?
                 "Auto-Rivet tension: charge-start semantic observed source=player-Wwise" :
                 "Auto-Rivet tension: charge-stop semantic observed source=player-Wwise");
+    }
+
+    // SAD v090 independent ship triggers: preserve the existing R2 event
+    // types (and therefore their existing haptic handling). L2 gets its own
+    // adaptive-trigger event so it cannot overwrite the right-side state.
+    void observeShipDualTriggerWwise(const sds::WeaponSfxWwiseObservation& observation) noexcept
+    {
+        if (!g_eventRouter || observation.externalCount != 0 || observation.hasExternalSources ||
+            observation.returnedPlayingId == 0 ||
+            g_shipLaunchLandingRumblePhase.load(std::memory_order_acquire) != ShipLaunchLandingRumblePhase::None) return;
+        using F = sds::ShipTriggerFamily;
+        using E = sds::GameEventType;
+        auto family = F::None;
+        const auto id = observation.eventId;
+        if (id == 0x38DBBDF3u || sds::isHardwareObservedShipBallisticFireEvent(id) ||
+            (g_shipWeaponSemanticCache && g_shipWeaponSemanticCache->isPlayerBallisticFire(id))) family = F::Ballistic;
+        else if (id == 0x7F83A79Bu || id == 0xCE7B2EB1u) family = F::Laser;
+        else if (id == 0xC8BBBCEAu) family = F::Particle;
+        else if (id == 0x6846C9ECu) family = F::Missile;
+        else if (id == 0x7A1A570Cu) family = F::EM;
+        if (family == F::None) return;
+        try {
+            const auto side = sds::shipDualTriggerRouter().shot(id, observation.gameObjectId, family, observation.when);
+            if (side == sds::ShipTriggerSide::None) return;
+            sds::GameEvent event{};
+            event.when = std::chrono::steady_clock::now();
+            if (side == sds::ShipTriggerSide::Left) {
+                event.type = E::ShipL2WeaponFired;
+                event.value = static_cast<float>(family);
+            } else {
+                switch (family) {
+                case F::Ballistic: event.type = E::ShipBallisticWeaponFired; break;
+                case F::Laser: event.type = E::ShipLaserWeaponFired; break;
+                case F::Particle: event.type = E::ShipParticleWeaponFired; break;
+                case F::Missile: event.type = E::ShipMissileWeaponFired; break;
+                case F::EM: event.type = E::ShipEMWeaponFired; break;
+                default: return;
+                }
+            }
+            (void)g_eventRouter->dispatch(std::move(event));
+            std::ostringstream line;
+            line << "Ship dual trigger: fire control=" << (side == sds::ShipTriggerSide::Left ? "L2" : "R2")
+                 << " family=" << static_cast<unsigned>(family) << " event=0x" << std::hex << id
+                 << " object=0x" << observation.gameObjectId;
+            pluginLog(line.str());
+        } catch (...) { /* Fail closed; original game audio is unaffected. */ }
     }
 
     void observeShipBallisticWwise(
@@ -5256,6 +5316,7 @@ if (connected && g_controller->bluetoothTransport()) {
         } else {
             g_shipWeaponSemanticCache.reset();
         }
+        sds::shipDualTriggerRouter().setPilot(false);
         g_shipBallisticFireGate.setPilotActive(false);
         const bool boostpackProductionEnabled =
             config.operatingMode == sds::OperatingMode::Full;
@@ -5822,6 +5883,7 @@ if (connected && g_controller->bluetoothTransport()) {
                                 static_cast<std::uint8_t>(~bit), std::memory_order_acq_rel) &
                             static_cast<std::uint8_t>(~bit));
                     }
+                    sds::shipDualTriggerRouter().setMenu(mask != 0, (mask & 0x01u) != 0);
                     g_shipBallisticFireGate.setMenuBlocked(mask != 0);
                     g_shipLaserFireGate.setMenuBlocked(mask != 0);
                     g_shipParticleFireGate.setMenuBlocked(mask != 0);
@@ -5840,6 +5902,7 @@ if (connected && g_controller->bluetoothTransport()) {
                 g_shipPilotActive.store(true, std::memory_order_release);
                 refreshBoostpackProductionContext("ship-pilot-enter");
                 g_lastShipStateValid.store(false, std::memory_order_release);
+                sds::shipDualTriggerRouter().setPilot(true);
                 g_shipBallisticFireGate.setPilotActive(true);
                 g_shipLaserFireGate.setPilotActive(true);
                 g_shipParticleFireGate.setPilotActive(true);
@@ -5851,6 +5914,7 @@ if (connected && g_controller->bluetoothTransport()) {
                 g_shipEmReconLogCount.store(0, std::memory_order_release);
                 g_onFootRefreshPending.store(false, std::memory_order_release);
                 g_autoRivetChargeCaptureArmed.store(false, std::memory_order_release);
+                pluginLog("Ship dual trigger: ACTIVE native group routing, isolated per-trigger pulse state");
                 pluginLog("Ship pilot context: ENTER source=SpaceshipHudMenu authority=menu");
                 break;
 
@@ -5858,6 +5922,7 @@ if (connected && g_controller->bluetoothTransport()) {
                 g_shipPilotActive.store(false, std::memory_order_release);
                 refreshBoostpackProductionContext("ship-pilot-exit");
                 g_lastShipStateValid.store(false, std::memory_order_release);
+                sds::shipDualTriggerRouter().setPilot(false);
                 g_shipBallisticFireGate.setPilotActive(false);
                 g_shipLaserFireGate.setPilotActive(false);
                 g_shipParticleFireGate.setPilotActive(false);
@@ -5879,6 +5944,7 @@ if (connected && g_controller->bluetoothTransport()) {
                 g_shipPilotActive.store(false, std::memory_order_release);
                 refreshBoostpackProductionContext("ship-pilot-invalidated");
                 g_lastShipStateValid.store(false, std::memory_order_release);
+                sds::shipDualTriggerRouter().setPilot(false);
                 g_shipBallisticFireGate.setPilotActive(false);
                 g_shipLaserFireGate.setPilotActive(false);
                 g_shipParticleFireGate.setPilotActive(false);
@@ -5896,6 +5962,7 @@ if (connected && g_controller->bluetoothTransport()) {
                 g_shipPilotActive.store(true, std::memory_order_release);
                 refreshBoostpackProductionContext("ship-pilot-resumed");
                 g_lastShipStateValid.store(false, std::memory_order_release);
+                sds::shipDualTriggerRouter().setPilot(true);
                 g_shipBallisticFireGate.setPilotActive(true);
                 g_shipLaserFireGate.setPilotActive(true);
                 g_shipParticleFireGate.setPilotActive(true);
@@ -5948,6 +6015,7 @@ if (connected && g_controller->bluetoothTransport()) {
                 resetLandVehicleActionGate();
                 g_lastShipStateValid.store(false, std::memory_order_release);
                 stopShipLaunchLandingHaptics("shutdown-event");
+                sds::shipDualTriggerRouter().setPilot(false);
                 g_shipBallisticFireGate.setPilotActive(false);
                 g_shipLaserFireGate.setPilotActive(false);
                 g_shipParticleFireGate.setPilotActive(false);
@@ -6446,11 +6514,7 @@ if (connected && g_controller->bluetoothTransport()) {
                 sds::customWeaponReloadHapticsProfileCount() != 0u ||
                 g_shipEmReconEnabled.load(std::memory_order_acquire)) {
                 weaponSfxObservation = [autoRivetChargeCaptureEnabled](const sds::WeaponSfxWwiseObservation& observation) {
-                    observeShipBallisticWwise(observation);
-                    observeShipLaserWwise(observation);
-                    observeShipParticleWwise(observation);
-                    observeShipMissileWwise(observation);
-                    observeShipEMWwise(observation);
+                    observeShipDualTriggerWwise(observation);
                     observeShipLaunchLandingReconWwise(observation);
                     observeLandVehicleReconWwise(observation);
                     observeBoostpackProductionWwise(observation);

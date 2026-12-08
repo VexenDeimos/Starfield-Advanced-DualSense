@@ -31,6 +31,47 @@ namespace
             buffer[9] = static_cast<std::uint8_t>(std::max<unsigned>(1U, effect.frequency / 2U));
             break;
 
+        case sds::TriggerEffectMode::PositionalResistance: {
+            // DualSense feedback mode 0x21: 10 active-zone bits followed
+            // by ten packed 3-bit strength-minus-one values. Format:
+            // https://gist.github.com/Nielk1/6d54cc2c00d2201ccb8c2720ad7538db
+            std::uint16_t active = 0;
+            std::uint32_t packed = 0;
+            for (unsigned i = 0; i < effect.resistanceZones.size(); ++i) {
+                const auto strength = std::min<unsigned>(effect.resistanceZones[i], 8U);
+                if (strength != 0U) {
+                    active |= static_cast<std::uint16_t>(1U << i);
+                    packed |= static_cast<std::uint32_t>(strength - 1U) << (3U * i);
+                }
+            }
+            // Match the established SAD neutral encoding for zero zones.
+            if (active == 0) break;
+            buffer[0] = 0x21;
+            buffer[1] = static_cast<std::uint8_t>(active);
+            buffer[2] = static_cast<std::uint8_t>(active >> 8U);
+            for (unsigned i = 0; i < 4; ++i) {
+                buffer[3 + i] = static_cast<std::uint8_t>(packed >> (8U * i));
+            }
+            break;
+        }
+
+        case sds::TriggerEffectMode::WeaponBreak: {
+            // Zone indices (not analog bytes). The documented 0x25 weapon
+            // mode accepts start 2..7, end start+1..8, force 1..8.
+            // Reference: https://gist.github.com/Nielk1/6d54cc2c00d2201ccb8c2720ad7538db
+            const unsigned start = effect.startPosition;
+            const unsigned end = effect.endPosition;
+            const unsigned force = effect.force;
+            if (start < 2 || start > 7 || end <= start || end > 8 ||
+                force == 0 || force > 8) break;
+            const unsigned mask = (1U << start) | (1U << end);
+            buffer[0] = 0x25;
+            buffer[1] = static_cast<std::uint8_t>(mask & 0xffU);
+            buffer[2] = static_cast<std::uint8_t>(mask >> 8U);
+            buffer[3] = static_cast<std::uint8_t>(force - 1U);
+            break;
+        }
+
         case sds::TriggerEffectMode::Calibrate:
             buffer[0] = 0xFC;
             break;

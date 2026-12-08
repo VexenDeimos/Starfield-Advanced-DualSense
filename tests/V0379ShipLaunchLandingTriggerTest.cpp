@@ -50,8 +50,8 @@ int main()
     const auto baseline = entered.output.rightTrigger;
     check(baseline.mode == sds::TriggerEffectMode::ContinuousResistance,
         "pilot entry retains accepted cockpit R2 wall before transition");
-    check(entered.output.leftTrigger.mode == sds::TriggerEffectMode::Off,
-        "pilot entry leaves L2 neutral before transition");
+    check(entered.output.leftTrigger == baseline,
+        "entered: cockpit L2 wall while pilot authority remains");
 
     const auto started = engine.handle(event(sds::GameEventType::ShipLaunchLandingHapticsStarted, t0 + 10ms));
     check(started.output.leftTrigger.mode == sds::TriggerEffectMode::EffectEx &&
@@ -82,8 +82,8 @@ int main()
         "closing final blocking menu restores active transition trigger texture");
 
     const auto stopped = engine.handle(event(sds::GameEventType::ShipLaunchLandingHapticsStopped, t0 + 13s));
-    check(stopped.output.leftTrigger.mode == sds::TriggerEffectMode::Off,
-        "transition stop releases L2 to neutral");
+    check(stopped.output.leftTrigger == baseline,
+        "stopped: cockpit L2 wall while pilot authority remains");
     check(stopped.output.rightTrigger == baseline,
         "transition stop restores accepted cockpit R2 wall when pilot authority remains");
 
@@ -113,8 +113,8 @@ int main()
           landingResumed.output.rightTrigger.mode == sds::TriggerEffectMode::EffectEx,
         "pilot resume retains active landing transition trigger ownership");
     const auto landingStopped = landing.handle(event(sds::GameEventType::ShipLaunchLandingHapticsStopped, t0 + 22s));
-    check(landingStopped.output.leftTrigger.mode == sds::TriggerEffectMode::Off,
-        "landing sequence end releases L2 after pilot authority resumed");
+    check(landingStopped.output.leftTrigger == baseline,
+        "landingStopped: cockpit L2 wall while pilot authority remains");
     check(landingStopped.output.rightTrigger == baseline,
         "landing sequence end restores cockpit R2 wall after pilot authority resumed");
 
