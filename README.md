@@ -1,6 +1,6 @@
 # Starfield Advanced DualSense (SAD)
 
-[![Version](https://img.shields.io/badge/version-0.8.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0-blue)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](#requirements)
 [![Controller](https://img.shields.io/badge/controller-DualSense-003087)](#requirements)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-00599C)](xmake.lua)
@@ -22,7 +22,7 @@ SAD is not a generic rumble wrapper or an Xbox-controller emulation layer. It us
 | **Adaptive Triggers** | Gameplay-aware trigger resistance and weapon-specific effects, including on-foot weapons, ships, and supported land vehicles. |
 | **Advanced Haptics** | Tactile feedback for weapons, damage, movement/gameplay events, ships, supported land vehicles, Digipicks, boostpack use, launch/landing events, and more. USB uses the DualSense audio-haptics path; Bluetooth uses SAD's native Bluetooth vibration path for supported feedback. |
 | **Weapon Haptics Controls** | A master weapon-vibration switch plus per-family enable and `0.0-3.0` strength controls for 13 on-foot weapon groups, applied live to USB and Bluetooth haptics. |
-| **Custom / Modded Weapons** | Map a modded weapon EditorID to any supported SAD weapon haptics/trigger profile and separate controller-speaker firing/handling profiles using repeatable `[[CustomWeapons]]` blocks. |
+| **Custom / Modded Weapons** | Map a modded weapon EditorID to an existing R2/haptics profile, independent L2 profile, reload haptics and separate controller-speaker firing/handling profiles using repeatable `[[CustomWeapons]]` blocks. |
 | **DualSense Edge** | Standard SAD DualSense features are supported on Edge hardware, including USB output-report sizing and native-output ownership arbitration for the Edge's larger HID report. Rear paddles and Fn controls are not separately mapped. |
 | **Music Haptics** | Optional score-driven tactile feedback mixed underneath gameplay haptics so combat and other gameplay effects keep priority. |
 | **Controller Speaker** | Real Starfield audio through the DualSense speaker over USB or Bluetooth, including supported communications, UI/scanner sounds, weapons, Digipicks, crafting/research, and boostpack audio. |
@@ -40,6 +40,16 @@ SAD is not a generic rumble wrapper or an Xbox-controller emulation layer. It us
 | **ReconnectFixOnly Mode** | Runs only the passive reconnect repair if you want Starfield's native DualSense handling without the rest of SAD's feedback stack. |
 
 Where controller-speaker audio is supported, SAD prefers **real Starfield audio** rather than invented replacement beeps. The same evidence-first approach is used throughout the project: feedback is tied to proven game state or native events instead of guessed timers whenever possible.
+
+## Adaptive Triggers
+
+Version 0.9.0 expands the left trigger (L2) independently of the existing right trigger (R2) weapon effects.
+
+- **On foot:** weapon-specific initial snap and resistance, with smooth resistance for melee/unarmed combat and the Cutter. The Microgun uses a stronger snap profile. Supported reload events temporarily neutralize L2 until the reload animation exits; the first confirmed reload handling sound can be used when the native start marker is absent.
+- **Land vehicles:** persistent L2 resistance is ready before aiming on supported vehicles. Mounted-weapon R2 recoil also works while aiming, including the supported REV-8 and Deimog firing events.
+- **Ships:** both cockpit triggers have baseline resistance, with separate weapon feedback and pulse lifetimes for the two trigger-bound weapon groups. SAD learns weapon-event associations from isolated shots and avoids guessing when an unknown event occurs while both triggers are held.
+
+`AdaptiveTriggers` and `TriggerStrength` remain the global adaptive-trigger controls. The custom-weapon L2 override is documented below. Native reload markers or compatible catalogued reload sounds are required for reliable reload suppression; unsupported weapons or modified animations may not provide them. The Wwise fallback begins at the first recognized handling sound, not necessarily the first animation frame.
 
 ## Ship Engine Haptics
 
@@ -116,7 +126,7 @@ These shortcuts use Starfield's native input actions rather than simulating keyb
 
 ## Custom / Modded Weapon Profiles
 
-SAD v0.8.1 supports mapping additional weapon EditorIDs to existing SAD profiles. You can choose **haptics/adaptive triggers**, **controller-speaker firing audio**, and **controller-speaker handling audio**, and **reload haptics** independently.
+SAD v0.9.0 supports mapping additional weapon EditorIDs to existing SAD profiles. You can choose **R2 and weapon haptics**, an independent **L2 trigger profile**, **controller-speaker firing audio**, **controller-speaker handling audio**, and **reload haptics**.
 
 Open `Data\SFSE\Plugins\StarfieldDualSense.toml` and add a separate array-of-tables entry for each weapon:
 
@@ -124,6 +134,7 @@ Open `Data\SFSE\Plugins\StarfieldDualSense.toml` and add a separate array-of-tab
 [[CustomWeapons]]
 EditorID = "MyModdedRifleEditorID"
 ControllerFeedbackProfile = "Microgun"
+L2TriggerProfile = "Medium"
 SpeakerAudioProfile = "Maelstrom"
 HandlingSpeakerAudioProfile = "Maelstrom"
 ReloadHapticsProfile = "Eon"
@@ -131,12 +142,27 @@ ReloadHapticsProfile = "Eon"
 [[CustomWeapons]]
 EditorID = "MyModdedPistolEditorID"
 ControllerFeedbackProfile = "Regulator"
+L2TriggerProfile = "Light"
 SpeakerAudioProfile = "Urban Eagle"
 HandlingSpeakerAudioProfile = "Urban Eagle"
 ReloadHapticsProfile = "Eon"
 ```
 
-`EditorID` is the weapon's internal editor ID (not its FormID, display name, or plugin filename). You can find it in the Starfield console using `help "part of weapon name" 4 WEAP`, or inspect the weapon's `EDID` in Creation Kit/xEdit. Any of the four profile fields can be omitted when you don't need that output category. Handling audio and reload haptics require compatible native weapon Wwise events.
+`EditorID` is the weapon's internal editor ID (not its FormID, display name, or plugin filename). You can find it in the Starfield console using `help "part of weapon name" 4 WEAP`, or inspect the weapon's `EDID` in Creation Kit/xEdit. Any of the five profile fields can be omitted when you do not need that output category. Handling audio and reload haptics require compatible native weapon Wwise events.
+
+### Independent L2 profiles
+
+| `L2TriggerProfile` | Left-trigger behavior |
+| --- | --- |
+| `"None"` | Neutral, no adaptive resistance. |
+| `"Light"` | Short initial snap and lighter-feeling resistance. |
+| `"Medium"` | Initial snap with more sustained resistance. |
+| `"Heavy"` | Same current tuning as Medium. |
+| `"Extreme"` | Stronger initial snap. |
+| `"Melee"` | Smooth medium resistance without a snap. |
+| `"ContinuousHeavy"` | Smooth heavier resistance without a snap. |
+
+When omitted, L2 inherits the mapped `ControllerFeedbackProfile` if available; otherwise SAD uses its normal weapon resolution and fallback. A valid explicit L2 override may be used alone, and does not alter R2, vibration, or speaker profiles. Custom L2 mappings obey `CustomWeaponAdaptiveTriggersEnabled`, `AdaptiveTriggers`, and `TriggerStrength`. Existing custom mappings do not need to be rewritten.
 
 Reload vibrations respect the existing **Weapon Haptics** master toggle and per-family
 enable/strength settings (including live SFSE changes). A custom weapon using
@@ -335,6 +361,10 @@ Starfield's built-in accessibility trigger option can conflict with SAD's trigge
 ![Starfield Accessibility menu with Adaptive Triggers set to OFF](accessibility_settings.png)
 
 ---
+
+## Known Issues
+
+Intermittent vibration loss has been observed on DualSense Edge during testing, including reload vibration that later recovers. The cause is not confirmed; this release does not claim to resolve it.
 
 ## Installation
 

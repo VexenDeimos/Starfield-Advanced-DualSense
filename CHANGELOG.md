@@ -1,3 +1,25 @@
+## 0.9.0 - 2026-12-08
+
+### Adaptive trigger overhaul
+
+- Added independent on-foot L2 profiles with weapon-specific initial snap and sustained resistance, including smooth melee/unarmed and Cutter resistance and stronger Microgun feedback.
+- Added L2 equipment reconciliation for startup, equipment changes and unequipping. Existing on-foot R2 weapon effects remain independent.
+- Added optional `L2TriggerProfile` to custom weapon mappings, with inheritance from `ControllerFeedbackProfile` and support for L2-only mappings. Medium and Heavy currently share the same tuning.
+- Added L2 reload suppression using native animation markers and compatible player-weapon Wwise events, restoring the weapon profile after `OnReloadExit`. Sound-based fallback begins at the first recognized reload handling cue.
+- Added persistent L2 resistance for supported land vehicles and corrected missing mounted-weapon recoil while aiming in the REV-8 and Deimog.
+- Added independent ship L2/R2 weapon feedback, with separate pulse lifetimes and native weapon-group routing for supported weapons. Unknown simultaneous events are not guessed.
+- Preserved existing ship propulsion modes, ship launch/landing feedback and on-foot R2 tuning.
+
+### Stability and community contribution
+
+- Wait for cancelled overlapped controller I/O to finish before cleanup, preventing premature reuse or destruction of pending I/O resources in the USB, Bluetooth and Bluetooth speaker backends. Thanks to [@vadimtrifonov](https://github.com/vadimtrifonov) for [PR #1](https://github.com/VexenDeimos/Starfield-Advanced-DualSense/pull/1).
+
+### Validation and known limitations
+
+- Added regression tests for L2 profiles, report encoding, reload lifecycle, ground vehicle effects and independent ship trigger routing. All 15 targeted regression suites passed before final versioning; standard DualSense and DualSense Edge were tested in-game.
+- Reload suppression depends on supported native animation or Wwise events. Unsupported weapons and modified animations may lack coverage.
+- Intermittent DualSense Edge vibration loss remains under investigation; no confirmed fix is claimed.
+
 ## 0.8.1 - 2026-11-08
 
 ### Ship engine haptics customization

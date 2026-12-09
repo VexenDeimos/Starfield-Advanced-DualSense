@@ -1,4 +1,4 @@
-# Starfield DualSense v0.8.1
+# Starfield DualSense v0.9.0
 #
 # =============================================================================
 # SYNTAX NOTES
@@ -27,7 +27,8 @@ DualSenseReconnectFix = true
 # ADAPTIVE TRIGGERS
 # =============================================================================
 AdaptiveTriggers = true
-# Custom weapons use ControllerFeedbackProfile for trigger effects.
+# Custom weapons use ControllerFeedbackProfile for R2 and inherited L2.
+# An optional L2TriggerProfile in [[CustomWeapons]] overrides L2 only.
 # Independent of CustomWeaponsEnabled (custom weapon vibration).
 CustomWeaponAdaptiveTriggersEnabled = true
 # Overall adaptive-trigger strength. Valid range: 0.0-1.0
@@ -66,7 +67,8 @@ WeaponHaptics = true
 
 # Enable custom/modded weapon vibration only (USB and Bluetooth).
 # Adaptive triggers use CustomWeaponAdaptiveTriggersEnabled above.
-# Both share the same ControllerFeedbackProfile in [[CustomWeapons]].
+# ControllerFeedbackProfile supplies weapon vibration and R2;
+# L2 can inherit that mapping or use its own L2TriggerProfile.
 CustomWeaponsEnabled = true
 
 # Ballistic Handguns
@@ -250,7 +252,17 @@ BluetoothIdleTimeoutMinutes = 15
 #   The modded weapon's EditorID.
 #
 # ControllerFeedbackProfile
-#   Existing SAD weapon profile used for adaptive triggers and weapon haptics.
+#   Existing SAD weapon profile used for R2 and weapon haptics,
+#   and the inherited L2 profile when no valid L2 override is supplied.
+#
+# L2TriggerProfile
+#   Optional independent left-trigger override. Valid values:
+#   "None", "Light", "Medium", "Heavy", "Extreme", "Melee", "ContinuousHeavy".
+#   None: neutral; Light: short snap; Medium/Heavy: identical longer snap;
+#   Extreme: stronger snap; Melee: smooth medium resistance;
+#   ContinuousHeavy: smooth heavier resistance.
+#   Obeys AdaptiveTriggers, CustomWeaponAdaptiveTriggersEnabled and TriggerStrength.
+#   Can be used without ControllerFeedbackProfile; does not change R2 or haptics.
 #
 # SpeakerAudioProfile
 #   Existing SAD weapon whose controller-speaker FIRING audio should be used.
@@ -269,8 +281,8 @@ BluetoothIdleTimeoutMinutes = 15
 #
 # These mappings do NOT replace or alter the weapon's normal in-game audio.
 #
-# ControllerFeedbackProfile, SpeakerAudioProfile,
-# HandlingSpeakerAudioProfile and ReloadHapticsProfile are independent.
+# ControllerFeedbackProfile, L2TriggerProfile, SpeakerAudioProfile,
+# HandlingSpeakerAudioProfile and ReloadHapticsProfile are independently optional.
 # Any may be omitted.
 # HandlingSpeakerAudioProfile does not automatically inherit SpeakerAudioProfile.
 #
@@ -282,6 +294,7 @@ BluetoothIdleTimeoutMinutes = 15
 # [[CustomWeapons]]
 # EditorID = "MyModdedRifleEditorID"
 # ControllerFeedbackProfile = "Microgun"
+# L2TriggerProfile = "Medium"
 # SpeakerAudioProfile = "Maelstrom"
 # HandlingSpeakerAudioProfile = "Maelstrom"
 # ReloadHapticsProfile = "Maelstrom"

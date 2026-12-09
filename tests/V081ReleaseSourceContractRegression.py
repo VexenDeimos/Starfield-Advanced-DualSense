@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SAD v0.8.1 source and runtime integration acceptance checks (not a DLL test)."""
+"""SAD v0.9.0 release metadata and legacy ship-engine source checks (not a DLL test)."""
 import pathlib
 import re
 import sys
@@ -36,9 +36,9 @@ readme = read('README.md')
 changelog = read('CHANGELOG.md')
 checks = read('tests/V081ShipEngineHapticsModeTest.cpp')
 
-check('version 0.8.1 in both XMake slots', xmake.count('set_version("0.8.1")') == 2)
-check('runtime plugin version 0.8.1', 'kVersion = "0.8.1"' in plugin)
-check('Nexus default TOML 0.8.1', config.startswith('# Starfield DualSense v0.8.1'))
+check('version 0.9.0 in both XMake slots', xmake.count('set_version("0.9.0")') == 2)
+check('runtime plugin version 0.9.0', 'kVersion = "0.9.0"' in plugin)
+check('Nexus default TOML 0.9.0', config.startswith('# Starfield DualSense v0.9.0'))
 check('config exposes default legacy Continuous mode', 'ShipEngineHapticsMode = "Continuous"' in config)
 check('TOML parser understands ship mode', 'parseShipEngineHapticsMode(value, config.shipEngineHapticsMode)' in configcpp)
 check('SFSE service persists mode as string',
@@ -67,14 +67,18 @@ check('ship/launch ownership test explicitly protects weapons and takeoff',
     'ship weapon transient remains active with engine haptics Off' in read('tests/V0362ShipPropulsionOwnershipTest.cpp') and
     'ship takeoff rumble remains active with engine haptics Off' in read('tests/V0362ShipPropulsionOwnershipTest.cpp'))
 check('README and changelog describe new controls',
-    'version-0.8.1-blue' in readme and 'Ship Engine Haptics' in readme and
-    changelog.startswith('## 0.8.1 -'))
-check('release packaging pinned to DLL 0.8.1.0',
-    "$version = '0.8.1'" in package and
-    '0.8.1.0' in package and
-    r'^0\.8\.1(\.0)?$' in package)
+    'version-0.9.0-blue' in readme and 'Ship Engine Haptics' in readme and
+    changelog.startswith('## 0.9.0 -') and '\n## 0.8.1 -' in changelog)
+check('release packaging pinned to DLL 0.9.0.0',
+    "$version = '0.9.0'" in package and
+    '0.9.0.0' in package and
+    r'^0\.9\.0(\.0)?$' in package)
+check('L2 configuration and release documentation',
+    all(token in config and token in readme for token in
+        ['L2TriggerProfile', 'ContinuousHeavy', 'CustomWeaponAdaptiveTriggersEnabled']) and
+    '## Adaptive Triggers' in readme and '@vadimtrifonov' in changelog)
 check('production debug logging remains disabled', 'DebugLogging = false' in config)
 if fail:
-    print('v0.8.1 source regression failed: ' + ', '.join(fail))
+    print('v0.9.0 source regression failed: ' + ', '.join(fail))
     sys.exit(1)
-print('PASS: SAD v0.8.1 source contract; Windows DLL build and in-game modes still require validation.')
+print('PASS: SAD v0.9.0 source contract; Windows DLL build and in-game modes still require validation.')
