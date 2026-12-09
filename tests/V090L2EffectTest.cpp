@@ -1,5 +1,7 @@
 #include <StarfieldDualSense/L2TriggerEffects.h>
 #include <StarfieldDualSense/EffectsEngine.h>
+#include <StarfieldDualSense/FireMarkerEventTag.h>
+#include <StarfieldDualSense/L2ReloadWwise.h>
 #include <utility>
 #include <string_view>
 #include <StarfieldDualSense/DualSenseReports.h>
@@ -92,6 +94,81 @@ int main() {
         return e;
     };
     check(engine.state().output.leftTrigger == TriggerEffect{}, "startup neutral");
+    {
+        using E = GameEventType;
+        using Clock = std::chrono::steady_clock;
+        const auto t = Clock::now();
+        auto ev = [&](E type, std::string_view name = {}, std::uint32_t id = 0,
+                      std::chrono::milliseconds delay = std::chrono::milliseconds(0)) {
+            auto e = event(type, name); e.formId = id; e.when = t + delay; return e;
+        };
+        check(isL2ReloadStartMarker("ReloadStart") && !isL2ReloadStartMarker("reloadStart") &&
+              !isL2ReloadStartMarker("ReloadComplete") && !isL2ReloadStartMarker("ReloadAbort") &&
+              !isL2ReloadStartMarker("CancelAbort") && !isL2ReloadStartMarker("WeaponFire") &&
+              isL2ReloadExitMarker("OnReloadExit") && !isL2ReloadExitMarker("ReloadComplete"),
+              "only confirmed graph lifecycle tags");
+        WeaponSpeakerProfile eon{};
+        eon.weaponIdentity = "Eon";
+        eon.cues = {{"mag-out", WeaponSpeakerTrigger::WwisePost, 0, 0xAA2B3F43u, 2, true},
+                    {"bolt-close", WeaponSpeakerTrigger::WwisePost, 0, 0x895228B0u, 2, true},
+                    {"draw", WeaponSpeakerTrigger::WwisePost, 0, 0x7D5840F7u, 2, true}};
+        check(findL2ReloadWwiseCue(eon, 0xAA2B3F43u, 2, 0, false) != nullptr &&
+              !findL2ReloadWwiseCue(eon, 0xD7B01A91u, 2, 0, false) &&
+              !findL2ReloadWwiseCue(eon, 0xAA2B3F43u, 3, 0, false) &&
+              !findL2ReloadWwiseCue(eon, 0xAA2B3F43u, 2, 1, false) &&
+              !findL2ReloadWwiseCue(eon, 0xAA2B3F43u, 2, 0, true) &&
+              !findL2ReloadWwiseCue(eon, 0x895228B0u, 2, 0, false) &&
+              !findL2ReloadWwiseCue(eon, 0x7D5840F7u, 2, 0, false),
+              "exact equipped weapon player reload cue only");
+        EffectsEngine reload;
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        auto before = reload.handle(ev(E::WeaponEquipped,"Eon",101)).output;
+        check(before.leftTrigger == makeL2TriggerEffect(P::Light), "no stale startup reload");
+        auto muted = reload.handle(ev(E::L2ReloadStarted)).output;
+        check(muted.leftTrigger == TriggerEffect{} && muted.rightTrigger == before.rightTrigger,
+              "reload neutralizes only L2");
+        check(reload.handle(ev(E::L2EquipmentSnapshot,"Eon",101)).output.leftTrigger == TriggerEffect{},
+              "same-weapon equipment poll cannot revive L2 during reload");
+        check(reload.tick(t + std::chrono::seconds(2)).output.leftTrigger == TriggerEffect{}, "reload survives tick");
+        (void)reload.handle(ev(E::MenuOpened,"PauseMenu"));
+        (void)reload.handle(ev(E::ReloadCompleted));
+        (void)reload.handle(ev(E::L2ReloadEnded));
+        check(reload.state().output.leftTrigger == TriggerEffect{}, "exit cannot override menu");
+        check(reload.handle(ev(E::MenuClosed,"PauseMenu")).output.leftTrigger == before.leftTrigger,
+              "completion restores approved L2 after menu closes");
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        check(reload.handle(ev(E::ReloadCompleted)).output.leftTrigger == TriggerEffect{},
+              "magazine completion does not end animation suppression");
+        check(reload.handle(ev(E::L2ReloadEnded)).output.leftTrigger == before.leftTrigger,
+              "native reload animation exit restores L2 immediately");
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        (void)reload.handle(ev(E::ReloadCompleted));
+        check(reload.tick(t + std::chrono::seconds(3)).output.leftTrigger == before.leftTrigger,
+              "missing exit after completion recovers within bounded grace");
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        auto changed = reload.handle(ev(E::WeaponEquipped,"Grendel",102)).output;
+        check(changed.leftTrigger == makeL2TriggerEffect(P::Medium), "weapon swap cancels reload gate");
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        check(reload.handle(ev(E::L2WeaponUnequipped,"",102)).output.leftTrigger == makeL2TriggerEffect(P::Melee),
+              "unequip cancels reload gate");
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        check(reload.state().output.leftTrigger == makeL2TriggerEffect(P::Melee), "unarmed ignores reload start");
+        (void)reload.handle(ev(E::WeaponEquipped,"Eon",101));
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        (void)reload.handle(ev(E::L2ReloadStarted,"",0,std::chrono::seconds(3)));
+        check(reload.tick(t + std::chrono::seconds(12)).output.leftTrigger == before.leftTrigger,
+              "missing completion recovers after bounded lease; duplicates do not extend it");
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        check(reload.handle(ev(E::WeaponFired,"WeaponFire")).output.leftTrigger == before.leftTrigger,
+              "real shot clears interrupted reload");
+        (void)reload.handle(ev(E::L2ReloadStarted));
+        auto cockpit = reload.handle(ev(E::ShipPilotEntered)).output;
+        check(cockpit.leftTrigger == cockpit.rightTrigger && cockpit.leftTrigger != TriggerEffect{},
+              "ship context owns both triggers despite previous reload");
+        check(reload.handle(ev(E::L2ReloadStarted)).output.leftTrigger == cockpit.leftTrigger,
+              "reload event cannot mute ship L2");
+    }
+
     const auto snapshot = [&](std::string_view name, std::uint32_t id) {
         auto e = event(GameEventType::L2EquipmentSnapshot, name); e.formId = id; return e;
     };

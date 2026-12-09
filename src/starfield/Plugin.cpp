@@ -27,6 +27,7 @@
 #include <StarfieldDualSense/WeaponAudioPipeline.h>
 #include <StarfieldDualSense/WeaponProfiles.h>
 #include <StarfieldDualSense/WeaponSpeakerProfile.h>
+#include <StarfieldDualSense/L2ReloadWwise.h>
 #include <StarfieldDualSense/CustomWeaponReloadHapticStage.h>
 #include <StarfieldDualSense/WeaponSfxDiscoveryProbe.h>
 #include <StarfieldDualSense/RemoteVoSpeakerPlayback.h>
@@ -186,6 +187,8 @@ namespace
     // The last equipped EditorID is shared with the Wwise capture worker.
     // An immutable shared_ptr avoids a race on weapon switches and on reloads.
     std::atomic<std::shared_ptr<const std::string>> g_customReloadEquippedIdentity{};
+    // Independent read-only pointer to an immutable built-in cue profile.
+    std::atomic<const sds::WeaponSpeakerProfile*> g_l2ReloadWwiseProfile{ nullptr };
     std::atomic<bool> g_autoRivetChargeCaptureEnabled{ false };
     std::atomic<bool> g_autoRivetChargeCaptureArmed{ false };
     std::atomic_bool g_shipPilotActive{ false };
@@ -6077,6 +6080,27 @@ if (connected && g_controller->bluetoothTransport()) {
                     pluginLog("Weapon SFX discovery: equip observer exception ignored; runtime routing unchanged");
                 }
             }
+            if (event.type == sds::GameEventType::WeaponEquipped ||
+                event.type == sds::GameEventType::L2EquipmentSnapshot) {
+                const sds::WeaponSpeakerProfile* reloadProfile = nullptr;
+                if (event.formId) {
+                    const auto identity = std::string_view(event.text.data());
+                    reloadProfile = sds::findWeaponSpeakerProfile(identity);
+                    if (!reloadProfile) {
+                        if (const auto* weapon = sds::findWeaponProfile(identity)) {
+                            reloadProfile = sds::findWeaponSpeakerProfile(weapon->name);
+                        }
+                    }
+                }
+                g_l2ReloadWwiseProfile.store(reloadProfile, std::memory_order_release);
+            } else if (event.type == sds::GameEventType::L2WeaponUnequipped ||
+                       event.type == sds::GameEventType::Shutdown ||
+                       event.type == sds::GameEventType::ShipPilotEntered ||
+                       event.type == sds::GameEventType::LandVehicleContextEntered ||
+                       (event.type == sds::GameEventType::MenuOpened &&
+                        (eventIdentity(event) == "MainMenu" || eventIdentity(event) == "LoadingMenu"))) {
+                g_l2ReloadWwiseProfile.store(nullptr, std::memory_order_release);
+            }
             if (event.type == sds::GameEventType::WeaponEquipped) {
                 try {
                     g_customReloadEquippedIdentity.store(
@@ -6100,6 +6124,7 @@ if (connected && g_controller->bluetoothTransport()) {
                     g_autoRivetChargeCaptureArmed.load(std::memory_order_acquire) ||
                     (g_weaponSpeakerPlayback && g_weaponSpeakerPlayback->armed()) ||
                     (g_weaponSfxDiscovery && g_weaponSfxDiscovery->armed()) ||
+                    g_l2ReloadWwiseProfile.load(std::memory_order_acquire) != nullptr ||
                     ([&] {
                         const auto equipped = g_customReloadEquippedIdentity.load(std::memory_order_acquire);
                         return equipped && sds::findCustomWeaponReloadHapticsProfile(*equipped);
@@ -6508,12 +6533,33 @@ if (connected && g_controller->bluetoothTransport()) {
             }
 
             sds::StarfieldAudioCapture::WeaponSfxObservationCallback weaponSfxObservation{};
-            if (autoRivetChargeCaptureEnabled || g_weaponSpeakerPlayback || g_weaponSfxDiscovery || g_shipWeaponSemanticCache ||
-                shipMissileHapticsEnabled || shipEMHapticsEnabled || shipLaunchLandingReconEnabled || landVehicleReconEnabled ||
-                g_boostpackFeedbackAuthority != nullptr || g_boostpackSpeakerPlayback != nullptr ||
-                sds::customWeaponReloadHapticsProfileCount() != 0u ||
-                g_shipEmReconEnabled.load(std::memory_order_acquire)) {
+            // The L2 reload observer must also exist when speaker/haptics are disabled.
+            // Actual Wwise observation remains gated by the existing capture arming.
+            {
                 weaponSfxObservation = [autoRivetChargeCaptureEnabled](const sds::WeaponSfxWwiseObservation& observation) {
+                    // L2 only: use real player reload handling posts even when no
+                    // controller-speaker clip is prepared or accepted.
+                    if (g_eventRouter && observation.gameObjectId == 0x2u &&
+                        observation.externalCount == 0u && !observation.hasExternalSources) {
+                        if (const auto* profile = g_l2ReloadWwiseProfile.load(std::memory_order_acquire)) {
+                            if (const auto* cue = sds::findL2ReloadWwiseCue(*profile,
+                                    observation.eventId, observation.gameObjectId,
+                                    observation.externalCount, observation.hasExternalSources)) {
+                                sds::GameEvent reload{};
+                                reload.type = sds::GameEventType::L2ReloadStarted;
+                                reload.when = observation.when;
+                                (void)g_eventRouter->dispatch(std::move(reload));
+                                // Fixed-size log avoids allocations in the Wwise callback.
+                                char line[192]{};
+                                std::snprintf(line, sizeof(line),
+                                    "L2 reload Wwise: weapon='%.*s' action='%.*s' event=0x%08X",
+                                    static_cast<int>(profile->weaponIdentity.size()), profile->weaponIdentity.data(),
+                                    static_cast<int>(cue->action.size()), cue->action.data(),
+                                    static_cast<unsigned>(observation.eventId));
+                                pluginLog(line);
+                            }
+                        }
+                    }
                     observeShipDualTriggerWwise(observation);
                     observeShipLaunchLandingReconWwise(observation);
                     observeLandVehicleReconWwise(observation);
@@ -6719,6 +6765,7 @@ if (connected && g_controller->bluetoothTransport()) {
                     g_autoRivetChargeCaptureArmed.load(std::memory_order_acquire) ||
                     (g_weaponSpeakerPlayback && g_weaponSpeakerPlayback->armed()) ||
                     (g_weaponSfxDiscovery && g_weaponSfxDiscovery->armed()) ||
+                    g_l2ReloadWwiseProfile.load(std::memory_order_acquire) != nullptr ||
                     ([&] {
                         const auto equipped = g_customReloadEquippedIdentity.load(std::memory_order_acquire);
                         return equipped && sds::findCustomWeaponReloadHapticsProfile(*equipped);

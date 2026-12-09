@@ -201,7 +201,9 @@ namespace sds
         ShipLightbarSeatExited,
         L2WeaponUnequipped,
         L2EquipmentSnapshot,
-        ShipL2WeaponFired
+        ShipL2WeaponFired,
+        L2ReloadStarted,
+        L2ReloadEnded
     };
 
     struct GameEvent

@@ -40,6 +40,17 @@ namespace sds
         Stop
     };
 
+    // Confirmed in the native player graph; not emitted by every reload.
+    [[nodiscard]] constexpr bool isL2ReloadStartMarker(std::string_view tag) noexcept
+    {
+        return tag == "ReloadStart";
+    }
+
+    [[nodiscard]] constexpr bool isL2ReloadExitMarker(std::string_view tag) noexcept
+    {
+        return tag == "OnReloadExit";
+    }
+
     [[nodiscard]] inline bool isSpeakerReloadMarker(std::string_view tag) noexcept
     {
         return tag == "ReloadComplete";

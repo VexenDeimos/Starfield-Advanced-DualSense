@@ -614,6 +614,7 @@ void sds::EffectsEngine::clearOnFootPersistentState() noexcept
     _weaponEquipped = false;
     _customWeaponEquipped = false;
     _weaponProfile = nullptr;
+    _l2ReloadDeadline = {};
     _l2EquipmentKnown = false;
     _l2WeaponFormId = 0;
     _l2Profile = L2TriggerProfile::None;
@@ -705,6 +706,7 @@ void sds::EffectsEngine::refreshOnFootL2() noexcept
         return;
     }
     if (_persistentContextSuppressed || !_l2EquipmentKnown || _l2Paused ||
+        _l2ReloadDeadline != std::chrono::steady_clock::time_point{} ||
         _l2BlockingMenus != 0 || !_config.adaptiveTriggers ||
         (_l2Custom && !_config.customWeaponAdaptiveTriggersEnabled)) {
         _state.output.leftTrigger = {};
@@ -844,6 +846,9 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         _weaponEquipped = true;
         _customWeaponEquipped = isCustomWeaponProfileMatch(eventIdentity(event));
         _weaponProfile = findWeaponProfile(eventIdentity(event));
+        if (!_l2EquipmentKnown || _l2WeaponFormId != event.formId) {
+            _l2ReloadDeadline = {};
+        }
         _l2WeaponFormId = event.formId;
         _l2EquipmentKnown = true;
         const auto l2End = std::find(event.l2Identity.begin(), event.l2Identity.end(), '\0');
@@ -871,6 +876,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         // different weapon must not clear the newly equipped L2 profile.
         if (!_persistentContextSuppressed && _l2WeaponFormId != 0 &&
             event.formId == _l2WeaponFormId) {
+            _l2ReloadDeadline = {};
             _l2WeaponFormId = 0;
             _l2EquipmentKnown = true;
             _l2Profile = L2TriggerProfile::Melee;
@@ -891,6 +897,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         if (_l2EquipmentKnown && _l2WeaponFormId == event.formId) {
             break;
         }
+        _l2ReloadDeadline = {};
         _l2EquipmentKnown = true;
         _l2WeaponFormId = event.formId;
         if (!event.formId) {
@@ -906,7 +913,36 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         break;
     }
 
+    case GameEventType::L2ReloadStarted:
+        if (!_persistentContextSuppressed && _l2EquipmentKnown && _l2WeaponFormId != 0 &&
+            _l2Profile != L2TriggerProfile::Melee && !_shipPilotActive &&
+            !_shipLaunchLandingHapticsActive && !_landVehicleContextActive &&
+            !_landVehicleProductionActive && !_l2Paused && _l2BlockingMenus == 0) {
+            // Safety recovery only: real ReloadComplete normally ends suppression.
+            // Do not extend the lease on duplicate animation-graph notifications.
+            if (_l2ReloadDeadline == std::chrono::steady_clock::time_point{} ||
+                event.when >= _l2ReloadDeadline) {
+                _l2ReloadDeadline = event.when + std::chrono::seconds(12);
+            }
+        }
+        break;
+
+    case GameEventType::ReloadCompleted:
+        // Magazine completion precedes the actual animation exit. Keep L2
+        // neutral; cap recovery if OnReloadExit is missing (never extend).
+        if (_l2ReloadDeadline != std::chrono::steady_clock::time_point{}) {
+            _l2ReloadDeadline = (std::min)(_l2ReloadDeadline,
+                event.when + std::chrono::seconds(3));
+        }
+        break;
+
+    case GameEventType::L2ReloadEnded:
+        _l2ReloadDeadline = {};
+        break;
+
     case GameEventType::WeaponFired:
+        // A real shot also proves a reload is no longer preventing fire.
+        if (eventIdentity(event) == "WeaponFire") _l2ReloadDeadline = {};
         // This event reaches the engine only from a confirmed Starfield
         // animation marker. R2 input alone never fabricates recoil.
         if (onFootWeaponTriggersEnabled() && _weaponEquipped) {
@@ -1304,6 +1340,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         _l2BlockingMenus |= onFootL2MenuBit(identity);
         if (identity == "MainMenu" || identity == "LoadingMenu") {
             // Reinitialize L2 from the next valid equipment snapshot after loading.
+            _l2ReloadDeadline = {};
             _l2EquipmentKnown = false;
             _l2WeaponFormId = 0;
             _l2Profile = L2TriggerProfile::None;
@@ -1399,6 +1436,7 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
         _weaponEquipped = false;
         _customWeaponEquipped = false;
         _weaponProfile = nullptr;
+        _l2ReloadDeadline = {};
         _l2EquipmentKnown = false;
         _l2WeaponFormId = 0;
         _l2Profile = L2TriggerProfile::None;
@@ -1723,6 +1761,10 @@ sds::EffectState sds::EffectsEngine::tick(std::chrono::steady_clock::time_point 
     }
     if (_shipL2Deadline != std::chrono::steady_clock::time_point{} && now >= _shipL2Deadline)
         _shipL2Deadline = {};
+    if (_l2ReloadDeadline != std::chrono::steady_clock::time_point{} &&
+        now >= _l2ReloadDeadline) {
+        _l2ReloadDeadline = {};
+    }
     refreshOnFootL2();
     return _state;
 }

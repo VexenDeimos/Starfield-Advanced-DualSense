@@ -113,6 +113,8 @@ namespace sds
         L2TriggerProfile _l2Profile{ L2TriggerProfile::None };
         std::uint32_t _l2WeaponFormId{ 0 };
         bool _l2EquipmentKnown{ false };
+        // Independent L2-only reload lease. Empty means no reload suppression.
+        std::chrono::steady_clock::time_point _l2ReloadDeadline{};
         bool _l2Custom{ false };
         bool _l2Paused{ false };
         std::uint32_t _l2BlockingMenus{ 0 };
