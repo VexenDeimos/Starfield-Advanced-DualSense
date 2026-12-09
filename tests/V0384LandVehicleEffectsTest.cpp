@@ -180,8 +180,11 @@ int main()
     expect(rev8Wall(state.output.rightTrigger),
         "fresh same-context Tier-A acquire can reacquire REV-8 baseline");
     state = engine.handle(event(sds::GameEventType::ShipPilotEntered, t0 + 115ms));
-    expect(off(state.output.leftTrigger) && !rev8Wall(state.output.rightTrigger),
-        "ship takeover clears REV-8 trigger ownership before ship presentation");
+    expect(state.output.leftTrigger == state.output.rightTrigger &&
+       state.output.leftTrigger.mode == sds::TriggerEffectMode::ContinuousResistance &&
+       state.output.leftTrigger.startPosition == 72 &&
+       state.output.leftTrigger.force == 184,
+    "ship takeover replaces REV-8 effects with both cockpit baseline walls");
 
     state = engine.handle(event(sds::GameEventType::ShipPilotExited, t0 + 116ms));
     state = engine.handle(event(sds::GameEventType::LandVehicleContextEntered, t0 + 117ms));
