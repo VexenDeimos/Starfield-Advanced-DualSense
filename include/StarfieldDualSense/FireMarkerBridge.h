@@ -151,7 +151,6 @@ namespace sds
                 _novablastChargeMarkerArmed.store(
                     novablastChargeMarker && graphCount != 0,
                     std::memory_order_release);
-                _l2ReloadTraceCount.store(0, std::memory_order_relaxed);
                 _arcWelderStopDiagnosticMarkers.store(0, std::memory_order_relaxed);
                 _arcWelderStopDiagnosticArmed.store(
                     arcWelderStopDiagnostic && graphCount != 0,
@@ -279,14 +278,6 @@ namespace sds
                 }
             }
 
-            // Log only actual reload lifecycle markers, not unrelated graph traffic.
-            if (_debugLogging && (isL2ReloadStartMarker(decoded.text) ||
-                isSpeakerReloadMarker(decoded.text) || isL2ReloadExitMarker(decoded.text)) &&
-                _l2ReloadTraceCount.fetch_add(1, std::memory_order_relaxed) < 256u) {
-                char trace[160]{};
-                std::snprintf(trace, sizeof(trace), "L2 reload trace: tag='%s'", decoded.text.c_str());
-                log(trace);
-            }
             if (isL2ReloadStartMarker(decoded.text)) {
                 GameEvent reloadStart{};
                 reloadStart.type = GameEventType::L2ReloadStarted;
@@ -409,8 +400,6 @@ namespace sds
         }
 
     private:
-        std::atomic_uint32_t _l2ReloadTraceCount{ 0 };
-
         struct RawAnimationEvent
         {
             std::array<std::uintptr_t, 3> words{};

@@ -6542,21 +6542,13 @@ if (connected && g_controller->bluetoothTransport()) {
                     if (g_eventRouter && observation.gameObjectId == 0x2u &&
                         observation.externalCount == 0u && !observation.hasExternalSources) {
                         if (const auto* profile = g_l2ReloadWwiseProfile.load(std::memory_order_acquire)) {
-                            if (const auto* cue = sds::findL2ReloadWwiseCue(*profile,
+                            if (sds::findL2ReloadWwiseCue(*profile,
                                     observation.eventId, observation.gameObjectId,
                                     observation.externalCount, observation.hasExternalSources)) {
                                 sds::GameEvent reload{};
                                 reload.type = sds::GameEventType::L2ReloadStarted;
                                 reload.when = observation.when;
                                 (void)g_eventRouter->dispatch(std::move(reload));
-                                // Fixed-size log avoids allocations in the Wwise callback.
-                                char line[192]{};
-                                std::snprintf(line, sizeof(line),
-                                    "L2 reload Wwise: weapon='%.*s' action='%.*s' event=0x%08X",
-                                    static_cast<int>(profile->weaponIdentity.size()), profile->weaponIdentity.data(),
-                                    static_cast<int>(cue->action.size()), cue->action.data(),
-                                    static_cast<unsigned>(observation.eventId));
-                                pluginLog(line);
                             }
                         }
                     }
