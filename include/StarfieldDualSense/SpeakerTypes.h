@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +15,13 @@ namespace sds
         ControllerOnly
     };
 
+    enum class VoiceOutputChoice : std::uint8_t
+    {
+        NormalSpeakers,
+        ControllerOnly,
+        Both,
+    };
+
     enum class SpeakerCategory : std::uint8_t
     {
         Comms,
@@ -24,7 +32,8 @@ namespace sds
         ShipSystems,
         Boostpack,
         Menu,
-        LandVehicle
+        LandVehicle,
+        Radio
     };
 
     enum class SpeakerRoutingMode : std::uint8_t
@@ -71,6 +80,17 @@ namespace sds
         float right{ 0.0F };
     };
 
+    // The manager owns the controls. A queued clip keeps only its own
+    // control alive, independent of decoded PCM shared by other categories.
+    struct SpeakerLevel
+    {
+        std::shared_ptr<const std::atomic<float>> control{};
+        [[nodiscard]] float value() const noexcept
+        {
+            return control ? control->load(std::memory_order_relaxed) : 1.0F;
+        }
+    };
+
     struct SpeakerCommand
     {
         SpeakerCategory category{ SpeakerCategory::ScannerUI };
@@ -80,18 +100,27 @@ namespace sds
         SpeakerRoutingMode routing{ SpeakerRoutingMode::Both };
         float frequencyHz{ 440.0F };
         std::chrono::milliseconds duration{ 250 };
+        SpeakerLevel level{};
     };
 
     struct CapturedSoundIdentity
     {
         std::uint64_t id{ 0 };
         bool controllerOnlySafe{ false };
+        bool customWeapon{ false };
     };
+
+    // Lifetime follows exactly one captured voice through the USB queue or
+    // Bluetooth mixer. Ordinary effects and shared-output voices have no token.
+    struct VoiceSegment {};
 
     struct PreparedSpeakerPcm
     {
         std::vector<StereoSpeakerFrame> frames{};
         float gain{ 1.0F };
+        SpeakerCategory category{ SpeakerCategory::Comms };
+        std::shared_ptr<const VoiceSegment> exclusiveVoice{};
+        SpeakerLevel level{};
     };
 
     struct PersistentPreparedSpeakerLayer
@@ -107,6 +136,8 @@ namespace sds
         std::size_t loopResumeFrame{ 0 };
         float gainScale{ 1.0F };
         std::vector<PersistentPreparedSpeakerLayer> layers{};
+        SpeakerCategory category{ SpeakerCategory::Weapons };
+        SpeakerLevel level{};
     };
 
     inline constexpr std::size_t kMaxSpeakerVoices = 32;

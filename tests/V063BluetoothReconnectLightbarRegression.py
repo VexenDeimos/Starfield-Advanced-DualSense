@@ -7,6 +7,12 @@ backend = (
     root / "src" / "windows" / "NativeBluetoothBackend.cpp"
 ).read_text(encoding="utf-8")
 
+# Check the successful first-color write and the bounded steady-state
+# reassertions directly. Log wording can change without changing the report.
+output = backend.split("bool writeCurrentOutput(", 1)[1].split("\n    }", 1)[0]
+first_color = output.split("bool releasingLedsWithThisPacket = false;", 1)[1]
+compact = " ".join(first_color.split())
+
 checks = [
     (
         "USB handoff path remains explicit",
@@ -31,7 +37,13 @@ checks = [
     ),
     (
         "normal colored takeover remains",
-        "first colored packet carries RELEASE_LEDS" in backend,
+        "if (includeLightbar && lightbarReleasePending && (output.lightbar.r != 0 || output.lightbar.g != 0 || output.lightbar.b != 0))" in compact
+        and "applyBluetoothLightbarRelease(report); releasingLedsWithThisPacket = true;" in compact
+        and compact.index("applyBluetoothLightbarRelease(report);")
+        < compact.index("const bool wrote = writeReport(")
+        < compact.index("if (releasingLedsWithThisPacket)")
+        < compact.index("if (wrote) { lightbarReleasePending = false;")
+        < compact.index("postTakeoverReassertCount = 0;"),
     ),
     (
         "post-release retry counter is gone",
@@ -58,4 +70,4 @@ if failed:
     sys.exit(1)
 
 print()
-print("PASS v0.6.3 Bluetooth standard startup takeover diagnostic")
+print("PASS Bluetooth first RGB takeover and release")

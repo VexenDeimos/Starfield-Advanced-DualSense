@@ -44,6 +44,7 @@ namespace
         int starts{};
         int stops{};
         int clears{};
+        std::vector<sds::SpeakerCategory> categoryClears{};
         int preparedSubmissions{};
         bool activeState{};
         std::vector<float> preparedGains{};
@@ -65,6 +66,11 @@ namespace
             ++clears;
         }
 
+        void clearCategory(sds::SpeakerCategory category) noexcept override
+        {
+            categoryClears.push_back(category);
+        }
+
         bool enqueue(const sds::SpeakerCommand&) noexcept override
         {
             return activeState;
@@ -76,7 +82,7 @@ namespace
                 return false;
             }
             ++preparedSubmissions;
-            preparedGains.push_back(pcm.gain);
+            preparedGains.push_back(pcm.gain * pcm.level.value());
             return true;
         }
 
@@ -91,7 +97,7 @@ namespace
                 return false;
             }
             ++preparedSubmissions;
-            preparedGains.push_back(voice.gainScale * voice.pcm->gain);
+            preparedGains.push_back(voice.gainScale * voice.pcm->gain * voice.level.value());
             return true;
         }
 
@@ -218,6 +224,8 @@ int main()
 
     auto config = sds::Config::defaults();
     config.controllerSpeaker = true;
+    config.speakerComms = true;
+    config.speakerOutputMode = sds::SpeakerOutputMode::Both;
     config.speakerBoostpack = true;
     config.speakerBoostpackVolume = 0.50F;
     config.speakerWeapons = true;
@@ -280,6 +288,7 @@ int main()
 
     auto live = sds::controllerSpeakerLiveSettings(config);
     const int clearsBeforeCategoryToggle = raw->clears;
+    const auto categoriesBeforeDisable = raw->categoryClears.size();
     live.speakerBoostpack = false;
     manager.applyLiveSettings(live);
     check(!manager.categoryEnabled(sds::SpeakerCategory::Boostpack),
@@ -288,6 +297,9 @@ int main()
         "SpeakerBoostpack false blocks new boostpack submissions");
     check(raw->preparedSubmissions == 1,
         "SpeakerBoostpack false leaves submission count unchanged");
+    check(raw->categoryClears.size() == categoriesBeforeDisable + 1 &&
+            raw->categoryClears.back() == sds::SpeakerCategory::Boostpack,
+        "disabling boostpack clears its category exactly once");
     check(raw->clears == clearsBeforeCategoryToggle,
         "SpeakerBoostpack category toggle does not clear unrelated active speaker audio");
 
@@ -304,9 +316,16 @@ int main()
     live.speakerBoostpackVolume = 0.25F;
     live.outputMode = sds::SpeakerOutputMode::ControllerOnly;
     const int clearsBeforeMode = raw->clears;
+    const auto categoriesBeforeMode = raw->categoryClears.size();
+    check(manager.outputMode() == sds::SpeakerOutputMode::Both, "voice routing starts in Both mode");
     manager.applyLiveSettings(live);
-    check(raw->clears == clearsBeforeMode + 1,
-        "live SpeakerOutputMode behavior remains intact");
+    check(manager.outputMode() == sds::SpeakerOutputMode::ControllerOnly,
+        "live routing switches to ControllerOnly");
+    check(raw->categoryClears.size() == categoriesBeforeMode + 1 &&
+            raw->categoryClears.back() == sds::SpeakerCategory::Comms,
+        "changing voice routing clears only Comms");
+    check(raw->clears == clearsBeforeMode && manager.active(),
+        "changing voice routing leaves unrelated playback active");
     check(playback.observeWwise(exact),
         "live boostpack speaker re-enable needs no object reconstruction");
     check(near(raw->preparedGains.back(), 0.25F),

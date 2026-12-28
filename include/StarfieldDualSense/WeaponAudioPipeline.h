@@ -24,6 +24,8 @@
 
 namespace sds
 {
+    class ShipSpeakerPlayback;
+
     struct AudioPipelineStartupOptions
     {
         bool prepareUi{ false };
@@ -37,6 +39,7 @@ namespace sds
         // Shared atomic cache is the only bridge from early SFSE prewarm to
         // the runtime worker; never owns or changes a transport/backend.
         std::shared_ptr<WeaponSpeakerPreparedCache> existingWeaponCache{};
+        std::shared_ptr<ShipSpeakerPlayback> shipSpeaker{};
     };
 
     struct WeaponAudioStartupBatch

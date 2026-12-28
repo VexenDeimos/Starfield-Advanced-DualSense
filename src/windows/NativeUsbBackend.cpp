@@ -5,7 +5,9 @@
 #include <StarfieldDualSense/DeviceClassifier.h>
 #include <StarfieldDualSense/DualSenseReports.h>
 #include <StarfieldDualSense/HidWriteTrace.h>
+#include <StarfieldDualSense/UsbInitialOwnershipRefresh.h>
 #include <StarfieldDualSense/Touchpad.h>
+#include <StarfieldDualSense/EdgeButtonProbe.h>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -14,6 +16,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#include "EdgeMappingDiagnostic.h"
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <setupapi.h>
@@ -56,16 +59,23 @@ struct sds::NativeUsbBackend::Impl
     bool readPending{ false };
     std::array<std::uint8_t, 64> inputReport{};
     DeviceIdentity device{};
+    EdgeButtonProbe edgeButtonProbe{};
+    EdgeMappingDiagnostic edgeMappingDiagnostic{};
     OutputState output{};
     bool lightbarInitialized{ false };
     std::uint16_t outputReportLength{ 0 };
     std::uint64_t txSequence{ 0 };
+    // Retained across markDisconnected(): distinguish first USB attach from reattach.
+    bool hadFullUsbConnection{ false };
+    UsbInitialOwnershipRefresh initialOwnershipRefresh{};
+    bool hidOwnershipRefreshFromHandoff{ false };
     bool hidOwnershipRefreshFirstPending{ false };
     bool hidOwnershipRefreshSecondPending{ false };
     std::chrono::steady_clock::time_point hidOwnershipRefreshFirstDue{};
     std::chrono::steady_clock::time_point hidOwnershipRefreshSecondDue{};
     bool speakerRoutingRequested{ false };
     bool speakerRoutingActive{ false };
+    bool speakerRouteOffConfirmed{ false };
     bool presenceOnly{ false };
     bool transportHandoffLedReleasePending{ false };
 
@@ -82,6 +92,8 @@ struct sds::NativeUsbBackend::Impl
 
     void markDisconnected() noexcept
     {
+        edgeMappingDiagnostic.disconnect(ConnectionType::Usb,
+            [this](std::string_view message) { writeLog(message); });
         if (!presenceOnly) {
             HidWriteTrace::stop();
         }
@@ -100,15 +112,18 @@ struct sds::NativeUsbBackend::Impl
         std::memset(&overlapped, 0, sizeof(overlapped));
         readPending = false;
         device = {};
+        edgeButtonProbe.reset();
         output = {};
         lightbarInitialized = false;
         outputReportLength = 0;
         txSequence = 0;
         hidOwnershipRefreshFirstPending = false;
         hidOwnershipRefreshSecondPending = false;
+        initialOwnershipRefresh.cancel();
         hidOwnershipRefreshFirstDue = {};
         hidOwnershipRefreshSecondDue = {};
         speakerRoutingActive = false;
+        speakerRouteOffConfirmed = false;
         transportHandoffLedReleasePending = false;
     }
 
@@ -257,6 +272,7 @@ struct sds::NativeUsbBackend::Impl
         applyUsbInternalSpeakerRouting(report);
         const bool ok = writeReport(report, "speaker-route", false);
         speakerRoutingActive = ok;
+        speakerRouteOffConfirmed = false;
         if (ok) {
             writeLog("Native USB: controller speaker routing ACTIVE path=internal-right volume=0x64 preamp=0x05");
         } else {
@@ -276,6 +292,7 @@ struct sds::NativeUsbBackend::Impl
         report[0] = 0x02;
         applyUsbInternalSpeakerRoutingDisabled(report);
         const bool ok = writeReport(report, "speaker-route-off", false);
+        speakerRouteOffConfirmed = ok;
         if (ok) {
             writeLog("Native USB: controller speaker routing INACTIVE");
         } else {
@@ -284,8 +301,10 @@ struct sds::NativeUsbBackend::Impl
         return ok;
     }
 
-    void armHidOwnershipRefresh()
+    void armHidOwnershipRefresh(bool fromHandoff)
     {
+        initialOwnershipRefresh.cancel();
+        hidOwnershipRefreshFromHandoff = fromHandoff;
         const auto now = std::chrono::steady_clock::now();
         hidOwnershipRefreshFirstDue =
             now + std::chrono::milliseconds(500);
@@ -293,37 +312,47 @@ struct sds::NativeUsbBackend::Impl
             now + std::chrono::milliseconds(1500);
         hidOwnershipRefreshFirstPending = true;
         hidOwnershipRefreshSecondPending = true;
-        writeLog(
-            "Native USB: transport handoff HID ownership refresh armed "
-            "previous=Bluetooth delaysMs=500,1500 rehook=no");
+        writeLog(fromHandoff
+            ? "Native USB: transport handoff HID ownership refresh armed previous=Bluetooth delaysMs=500,1500 rehook=no"
+            : "EDGE PHASE4 B2: USB reconnect HID ownership refresh armed delaysMs=500,1500 rehook=no");
     }
 
     void serviceHidOwnershipRefresh()
     {
-        if (handle == INVALID_HANDLE_VALUE ||
-            (!hidOwnershipRefreshFirstPending &&
-             !hidOwnershipRefreshSecondPending)) {
+        if (presenceOnly || handle == INVALID_HANDLE_VALUE) {
             return;
         }
 
         const auto now = std::chrono::steady_clock::now();
+        if (initialOwnershipRefresh.pending()) {
+            const bool awaiting = HidWriteTrace::awaitingNativeWriter();
+            if (initialOwnershipRefresh.takeDue(now, awaiting)) {
+                HidWriteTrace::refresh(handle);
+                writeLog("EDGE PHASE9 B8: USB initial HID ownership refresh rehook=no");
+                if (!initialOwnershipRefresh.pending()) {
+                    writeLog("EDGE PHASE9 B8: USB initial ownership retry window exhausted; normal output continues");
+                }
+            } else if (!awaiting) {
+                writeLog("EDGE PHASE9 B8: USB initial ownership retry stopped; writer filtered or trace inactive");
+            }
+        }
 
         if (hidOwnershipRefreshFirstPending &&
             now >= hidOwnershipRefreshFirstDue) {
             HidWriteTrace::refresh(handle);
             hidOwnershipRefreshFirstPending = false;
-            writeLog(
-                "Native USB: HID ownership refresh pass=1/2 "
-                "reason=post-Bluetooth-USB-late-handle");
+            writeLog(hidOwnershipRefreshFromHandoff
+                ? "Native USB: HID ownership refresh pass=1/2 reason=post-Bluetooth-USB-late-handle"
+                : "EDGE PHASE4 B2: USB reconnect HID ownership refresh pass=1/2 reason=late-native-handle");
         }
 
         if (hidOwnershipRefreshSecondPending &&
             now >= hidOwnershipRefreshSecondDue) {
             HidWriteTrace::refresh(handle);
             hidOwnershipRefreshSecondPending = false;
-            writeLog(
-                "Native USB: HID ownership refresh pass=2/2 "
-                "reason=post-Bluetooth-USB-final");
+            writeLog(hidOwnershipRefreshFromHandoff
+                ? "Native USB: HID ownership refresh pass=2/2 reason=post-Bluetooth-USB-final"
+                : "EDGE PHASE4 B2: USB reconnect HID ownership refresh pass=2/2 reason=final-late-native-handle");
         }
     }
 
@@ -331,10 +360,17 @@ struct sds::NativeUsbBackend::Impl
     {
         serviceHidOwnershipRefresh();
         auto report = buildUsbOutputReport(output);
-        if (speakerRoutingActive) {
+        if (speakerRoutingActive && speakerRoutingRequested) {
             applyUsbInternalSpeakerRouting(report);
+        } else if (!speakerRoutingRequested && !presenceOnly) {
+            // The master owns mute as well as enable. Preserve normal
+            // haptics/trigger/LED fields and enforce speaker OFF in every
+            // full-mode output report, including after a native HID write.
+            applyUsbInternalSpeakerRoutingDisabled(report);
         }
-        return writeReport(report, "steady");
+        const bool ok = writeReport(report, "steady");
+        if (!speakerRoutingRequested && !presenceOnly && ok) speakerRouteOffConfirmed = true;
+        return ok;
     }
 };
 
@@ -484,6 +520,17 @@ bool sds::NativeUsbBackend::connect()
         _impl->writeLog(std::string("Native USB: connected ") + modelName(_impl->device.type));
         if (!_impl->presenceOnly) {
             HidWriteTrace::start(_impl->handle, _impl->log);
+            // Starfield can open its native output handle long after SAD's
+            // first enumeration, e.g. while loading the first save. Retry
+            // until an exact native writer is filtered, or the window ends.
+            // Reattach/handoff retain their established two-pass behavior.
+            if (_impl->hadFullUsbConnection) {
+                _impl->armHidOwnershipRefresh(false);
+            } else {
+                _impl->initialOwnershipRefresh.arm(std::chrono::steady_clock::now());
+                _impl->writeLog("EDGE PHASE9 B8: USB initial HID ownership refresh armed delaysMs=500,1500,5000,10000,20000,30000,40000,60000 rehook=no");
+            }
+            _impl->hadFullUsbConnection = true;
             if (_impl->speakerRoutingRequested) {
                 (void)_impl->establishSpeakerRouting();
             }
@@ -637,6 +684,9 @@ std::optional<sds::TouchState> sds::NativeUsbBackend::pollTouch()
         return std::nullopt;
     }
 
+    _impl->edgeMappingDiagnostic.poll(_impl->device.type, ConnectionType::Usb,
+        [this](std::string_view message) { _impl->writeLog(message); });
+
     DWORD bytesRead = 0;
 
     if (_impl->readPending) {
@@ -651,7 +701,16 @@ std::optional<sds::TouchState> sds::NativeUsbBackend::pollTouch()
         }
         _impl->readPending = false;
         if (bytesRead == _impl->inputReport.size()) {
-            return parseUsbInputReport(_impl->inputReport);
+            _impl->edgeButtonProbe.trace(
+                _impl->device.type, ConnectionType::Usb, _impl->inputReport,
+                [this](std::string_view message) { _impl->writeLog(message); });
+            const auto input = parseUsbInputReport(_impl->inputReport);
+            if (input) {
+                _impl->edgeMappingDiagnostic.report(
+                    _impl->device.type, ConnectionType::Usb, _impl->inputReport, *input,
+                    [this](std::string_view message) { _impl->writeLog(message); });
+            }
+            return input;
         }
         return std::nullopt;
     }
@@ -669,7 +728,16 @@ std::optional<sds::TouchState> sds::NativeUsbBackend::pollTouch()
             &bytesRead,
             &_impl->overlapped)) {
         if (bytesRead == _impl->inputReport.size()) {
-            return parseUsbInputReport(_impl->inputReport);
+            _impl->edgeButtonProbe.trace(
+                _impl->device.type, ConnectionType::Usb, _impl->inputReport,
+                [this](std::string_view message) { _impl->writeLog(message); });
+            const auto input = parseUsbInputReport(_impl->inputReport);
+            if (input) {
+                _impl->edgeMappingDiagnostic.report(
+                    _impl->device.type, ConnectionType::Usb, _impl->inputReport, *input,
+                    [this](std::string_view message) { _impl->writeLog(message); });
+            }
+            return input;
         }
         return std::nullopt;
     }
@@ -723,7 +791,8 @@ bool sds::NativeUsbBackend::setControllerSpeakerRoutingEnabled(bool enabled)
     }
 
     if (_impl->speakerRoutingRequested == enabled) {
-        if (!enabled || _impl->speakerRoutingActive) {
+        if ((enabled && _impl->speakerRoutingActive) ||
+            (!enabled && _impl->speakerRouteOffConfirmed)) {
             return true;
         }
     }
@@ -731,6 +800,7 @@ bool sds::NativeUsbBackend::setControllerSpeakerRoutingEnabled(bool enabled)
     _impl->speakerRoutingRequested = enabled;
     if (!connected()) {
         _impl->speakerRoutingActive = false;
+        _impl->speakerRouteOffConfirmed = false;
         return !enabled;
     }
 
@@ -766,7 +836,7 @@ void sds::NativeUsbBackend::prepareTransportHandoff(
     _impl->writeLog(
         "Native USB: transport handoff LED preserve mode "
         "previous=Bluetooth setup=skip release=skip behavior=steady-only");
-    _impl->armHidOwnershipRefresh();
+    _impl->armHidOwnershipRefresh(true);
 }
 
 void sds::NativeUsbBackend::resetOutputs() noexcept

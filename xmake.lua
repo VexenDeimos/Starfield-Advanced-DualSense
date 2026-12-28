@@ -1,10 +1,10 @@
 set_xmakever("3.0.0")
 set_project("StarfieldDualSense")
-set_version("0.9.0")
+set_version("1.0.0")
 set_arch("x64")
 set_languages("c++23")
 set_encodings("utf-8")
-add_rules("mode.debug", "mode.releasedbg")
+add_rules("mode.debug", "mode.release", "mode.releasedbg")
 add_rules("plugin.vsxmake.autoupdate")
 add_requires("zlib")
 add_requires("libopus")
@@ -283,6 +283,23 @@ target("sds-v0378-ship-launch-landing-rumble-tests", function()
     add_includedirs("include")
     add_files(
         "tests/V0378ShipLaunchLandingRumbleTest.cpp",
+        "src/core/Config.cpp",
+        "src/core/WeaponProfiles.cpp",
+        "src/core/HapticsEngine.cpp",
+        "src/core/HapticWaveforms.cpp",
+        "src/core/HapticMixer.cpp",
+        "src/core/HapticsManager.cpp",
+        "src/core/LandVehicleControllerFeel.cpp",
+        "src/core/ShipPropulsionHaptics.cpp")
+end)
+
+target("sds-v100-ship-transition-rumble-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files(
+        "tests/V100ShipTransitionRumbleTest.cpp",
         "src/core/Config.cpp",
         "src/core/WeaponProfiles.cpp",
         "src/core/HapticsEngine.cpp",
@@ -1770,11 +1787,15 @@ if os.isfile("external/CommonLibSF/xmake.lua") then
             author = "AD Mixon",
             description = "Native DualSense support for Starfield on PC"
         })
-        set_version("0.9.0")
+        set_version("1.0.0")
+        -- The release script stages a verified copy without changing the player's TOML.
+        if is_mode("release") then
+            set_values("commonlib.plugin.install", false)
+        end
         set_license("GPL-3.0-or-later")
         add_includedirs("include")
         add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_syslinks("hid", "setupapi", "ole32", "uuid", "Bthprops")
+        add_syslinks("hid", "setupapi", "ole32", "uuid", "Bthprops", "user32")
         add_vorbis_decoder_dependencies()
         add_packages("zlib")
         add_packages("libopus")
@@ -2023,6 +2044,13 @@ target("sds-v100-settings-menu-contract-tests")
     add_files("tests/V100SettingsMenuContractTest.cpp")
     add_includedirs("include")
 target_end()
+target("sds-v100-log-history-tests", function()
+    set_kind("binary")
+    set_default(false)
+    add_includedirs("include")
+    add_files("tests/V100LogHistoryTest.cpp", "src/core/Config.cpp", "src/core/SettingsService.cpp")
+end)
+
 -- SAD 1.0 public config parsing
 target("sds-v100-config-parsing-tests")
     set_kind("binary")
@@ -2123,6 +2151,18 @@ target("sds-v100-controller-speaker-live-settings-tests", function()
         "src/core/HapticEndpointSelection.cpp",
         "src/core/MusicHapticsMixer.cpp")
     add_syslinks("ole32", "uuid")
+end)
+
+target("sds-v0100-speaker-shutdown-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files(
+        "tests/V0100SpeakerShutdownTest.cpp",
+        "src/core/ControllerSpeakerManager.cpp",
+        "src/core/SpeakerEventClassifier.cpp",
+        "src/windows/DualModeSpeakerBackend.cpp")
 end)
 
 target("sds-v100-controller-speaker-routing-worker-tests", function()
@@ -2289,7 +2329,7 @@ if is_plat("windows") then
         set_languages("c++23")
         add_includedirs("include")
         add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_syslinks("hid", "setupapi")
+        add_syslinks("hid", "setupapi", "user32")
         add_files(
             "tests/NativeBluetoothBackendCompileTest.cpp",
             "src/windows/NativeBluetoothBackend.cpp",
@@ -2308,7 +2348,7 @@ if is_plat("windows") then
         set_languages("c++23")
         add_includedirs("include")
         add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_syslinks("hid", "setupapi")
+        add_syslinks("hid", "setupapi", "user32")
         add_files(
             "tests/NativeDualSenseBackendCompileTest.cpp",
             "src/windows/NativeDualSenseBackend.cpp",
@@ -2330,7 +2370,7 @@ if is_plat("windows") then
         set_languages("c++23")
         add_includedirs("include")
         add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_syslinks("hid", "setupapi")
+        add_syslinks("hid", "setupapi", "user32")
         add_files(
             "tests/BluetoothBackendHardwareTest.cpp",
             "src/windows/NativeBluetoothBackend.cpp",
@@ -2349,7 +2389,7 @@ if is_plat("windows") then
         set_languages("c++23")
         add_includedirs("include")
         add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_syslinks("hid", "setupapi")
+        add_syslinks("hid", "setupapi", "user32")
         add_files(
             "tests/BluetoothBackendInputHardwareTest.cpp",
             "src/windows/NativeBluetoothBackend.cpp",
@@ -2368,7 +2408,7 @@ if is_plat("windows") then
         set_languages("c++23")
         add_includedirs("include")
         add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_syslinks("hid", "setupapi")
+        add_syslinks("hid", "setupapi", "user32")
         add_files(
             "tests/BluetoothBackendReconnectHardwareTest.cpp",
             "src/windows/NativeBluetoothBackend.cpp",
@@ -2432,7 +2472,7 @@ if is_plat("windows") then
         set_languages("c++23")
         add_includedirs("include")
         add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_syslinks("hid", "setupapi", "bthprops")
+        add_syslinks("hid", "setupapi", "bthprops", "user32")
         add_files(
             "tests/V090L2HardwareTest.cpp",
             "src/windows/NativeUsbBackend.cpp",
@@ -2453,4 +2493,272 @@ target("sds-v090-ship-dual-trigger-tests", function()
     set_languages("c++23")
     add_includedirs("include")
     add_files("tests/V090ShipDualTriggerTest.cpp", "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp")
+end)
+
+-- Phase 2 Edge mapping shadow-engine test (portable, no SFSE dependencies).
+target("sds-v0100-edge-mapping-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeMappingTest.cpp")
+end)
+
+-- Phase 3 native menu mailbox test (portable, no SFSE dependencies).
+target("sds-v0100-edge-native-menu-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeNativeActionMailboxTest.cpp", "src/core/NativeInputInjection.cpp")
+end)
+
+-- Phase 3 Build 2 portable combat dispatcher test.
+target("sds-v0100-edge-combat-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeCombatDispatchTest.cpp", "src/core/Touchpad.cpp", "src/core/NativeInputInjection.cpp")
+end)
+
+-- Phase 4 portable controller-button mapping tests.
+target("sds-v0100-edge-controller-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeControllerDispatchTest.cpp")
+end)
+
+-- Phase 4 Build 6: portable read-only USB glyph probe scheduler.
+target("sds-v0100-edge-usb-glyph-probe-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeUsbGlyphProbeTest.cpp")
+end)
+
+-- Phase 4 Build 7: portable manager-field candidate policy.
+target("sds-v0100-edge-usb-glyph-restore-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeUsbGlyphRestoreTest.cpp")
+end)
+
+-- Phase 4 Build 8: native Sony pad button merge and call encoding policy.
+target("sds-v0100-edge-usb-native-merge-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeUsbNativeMergeTest.cpp")
+end)
+
+-- Phase 5 Build 1: portable keyboard/mouse output ownership and mailbox tests.
+target("sds-v0100-edge-pc-output-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgePcOutputTest.cpp")
+end)
+
+-- Phase 5 Build 3: shared modifier and combination output regressions.
+target("sds-v0100-edge-pc-combo-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgePcComboTest.cpp")
+end)
+
+-- Phase 6 B1: mixed native-controller and PC mapping gate.
+target("sds-v0100-edge-mixed-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeMixedTest.cpp")
+end)
+
+-- Trigger stability hotfix, portable regression.
+target("sds-v0100-trigger-stability-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V0100TriggerStabilityTest.cpp", "src/core/DualSenseReports.cpp", "src/core/BluetoothDualSenseReports.cpp", "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp")
+end)
+
+target("sds-v100-ship-feedback-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V100ShipFeedbackTest.cpp", "src/core/DualSenseReports.cpp", "src/core/BluetoothDualSenseReports.cpp", "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp")
+end)
+
+target("sds-v100-ship-cinematic-trigger-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V100ShipCinematicTriggerTest.cpp", "src/core/DualSenseReports.cpp", "src/core/BluetoothDualSenseReports.cpp", "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp")
+end)
+
+target("sds-v100-ship-overlap-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V100ShipOverlapTest.cpp")
+end)
+
+-- Bluetooth horizontal stick actions in SecurityMenu.
+target("sds-v100-bluetooth-digipick-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V100BluetoothDigipickTest.cpp")
+end)
+
+-- Phase 14 scoped R2 delivery and observational counters.
+target("sds-v100-bluetooth-scoped-r2-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V100BluetoothScopedR2Test.cpp")
+end)
+
+-- Bluetooth responsiveness B1: bounded input drain.
+target("sds-v0100-bluetooth-input-drain-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100BluetoothInputDrainTest.cpp")
+end)
+
+-- Phase 7 B1: passive input-origin correlation and bounded sampling.
+target("sds-v0100-edge-pc-glyph-probe-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgePcGlyphProbeTest.cpp")
+end)
+
+-- Phase 7 B2: frame-scoped glyph preservation policy.
+target("sds-v0100-edge-pc-presentation-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgePcPresentationTest.cpp")
+end)
+
+-- Phase 8 startup TOML mapping validation and transport-independent routing.
+target("sds-v0100-edge-config-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeConfigTest.cpp", "src/core/Config.cpp", "src/core/SettingsService.cpp")
+end)
+
+-- SAD 1.0 Edge Phase 9 live remapping and dedicated TOML persistence
+target("sds-v0100-edge-live-config-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V0100EdgeLiveConfigTest.cpp", "src/core/Config.cpp", "src/core/SettingsService.cpp")
+end)
+
+-- Phase 9 B3: exercise the production Edge menu with a local test-only SDK mock.
+target("sds-v0100-edge-reset-menu-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("tests/support/edge-menu-mock", "include")
+    add_files("tests/V0100EdgeResetMenuTest.cpp", "src/core/Config.cpp", "src/core/SettingsService.cpp")
+end)
+
+-- Gyro Phase 11 B5: portable sensor, live settings, Edge actions, lifecycle.
+target("sds-v100-gyro-aim-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/V100GyroAimMailboxTest.cpp", "src/core/Config.cpp", "src/core/SettingsService.cpp")
+end)
+
+target("sds-v100-speaker-phase12-category-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files(
+        "tests/V100SpeakerPhase12CategoryPolicyTest.cpp",
+        "src/core/ControllerSpeakerManager.cpp",
+        "src/core/SpeakerEventClassifier.cpp",
+        "src/core/SpeakerMixer.cpp",
+        "src/windows/DualModeSpeakerBackend.cpp")
+end)
+
+target("sds-v100-ship-speaker-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V100ShipSpeakerAudioTest.cpp")
+end)
+
+target("sds-v100-ship-chatter-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V100ShipChatterTest.cpp", "src/core/WwiseRemoteVoMirrorGate.cpp")
+end)
+
+target("sds-v100-voice-handoff-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files(
+        "tests/V100VoiceHandoffTest.cpp",
+        "src/core/ControllerSpeakerManager.cpp",
+        "src/core/SpeakerEventClassifier.cpp",
+        "src/core/SpeakerMixer.cpp",
+        "src/windows/DualModeSpeakerBackend.cpp")
+end)
+
+target("sds-v100-speaker-phase12-input-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files(
+        "tests/V100SpeakerPhase12InputPolicyTest.cpp",
+        "src/core/ControllerSpeakerManager.cpp",
+        "src/core/SpeakerEventClassifier.cpp")
+end)
+
+target("sds-v100-automatic-feedback-worker-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V100AutomaticFeedbackWorkerTest.cpp",
+        "src/windows/ControllerManager.cpp", "src/core/Config.cpp",
+        "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp",
+        "src/core/Touchpad.cpp", "src/core/DualSenseReports.cpp")
 end)

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -784,6 +785,212 @@ sds::ShipWeaponSemanticCatalog sds::WwiseEventMediaResolver::shipWeaponSemanticC
         return {};
     }
     return buildShipWeaponSemanticCatalog(catalog_->info);
+}
+
+sds::ShipSpeakerBank sds::WwiseEventMediaResolver::prepareShipSpeakerAudio(
+    decltype(&decodeWeaponSpeakerWemToSpeakerPcm) decoder) const
+{
+    ShipSpeakerBank result{};
+    if (!catalog_) {
+        result.diagnostics.emplace_back("Ship speaker: resolver unavailable");
+        return result;
+    }
+    const auto& info = catalog_->info;
+    ship_speaker::discover(info, result);
+    result.diagnostics.emplace_back("SAD ship cannon: Horizon player fire lookup active");
+    struct Event {
+        std::string name;
+        std::string bank;
+        std::vector<std::uint32_t> media;
+        bool hirc{};
+    };
+    const auto metadata = [&](std::uint32_t id) {
+        Event event{};
+        if (const auto it = info.eventsById.find(id); it != info.eventsById.end()) {
+            for (const auto& record : it->second) {
+                if (event.name.empty()) event.name = ship_speaker::label(record.eventName);
+                if (event.bank.empty()) event.bank = ship_speaker::label(record.bankName);
+                event.media.insert(event.media.end(), record.referencedMediaIds.begin(),
+                    record.referencedMediaIds.end());
+            }
+            std::sort(event.media.begin(), event.media.end());
+            event.media.erase(std::unique(event.media.begin(), event.media.end()), event.media.end());
+        }
+        return event;
+    };
+    const auto describe = [&](std::uint32_t id, const Event& event, bool fire) {
+        std::ostringstream line;
+        line << "Ship speaker " << (fire ? "weapon" : "probe") << ": event=0x" << std::hex
+             << std::uppercase << std::setw(8) << std::setfill('0') << id << std::dec
+             << " name=\"" << event.name << "\" bank=\"" << event.bank << "\" source="
+             << (event.hirc ? "HIRC" : event.name.empty() && event.media.empty() ? "missing" : "SoundBanksInfo")
+             << " references=" << event.media.size();
+        const auto count = (std::min)(event.media.size(), fire ? std::size_t{6} : std::size_t{2});
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto mid = event.media[i];
+            line << " media=" << mid;
+            if (const auto it = info.mediaById.find(mid); it != info.mediaById.end()) {
+                line << " \"" << ship_speaker::label(it->second.shortName) << "\"";
+                if (!it->second.originalPath.empty() && it->second.originalPath != it->second.shortName)
+                    line << " path=\"" << ship_speaker::label(it->second.originalPath) << "\"";
+            }
+        }
+        result.diagnostics.push_back(line.str());
+    };
+    for (const auto id : ship_speaker::systemProbes) describe(id, metadata(id), false);
+
+    std::unordered_map<std::uint32_t, Event> events;
+    for (const auto& fire : ship_speaker::fireEvents) events.emplace(fire.id, metadata(fire.id));
+
+    // Some builds expose the weapon event only in a bank. Read each likely
+    // bank at most once and only when JSON lacks a direct set of references.
+    std::size_t bankBudget = 16u * 1024u * 1024u;
+    const auto missing = [&] {
+        return std::any_of(events.begin(), events.end(),
+            [](const auto& entry) { return entry.second.media.empty(); });
+    };
+    for (const auto& archive : catalog_->archives) {
+        if (!missing() || !bankBudget) break;
+        if (!isStarfieldWwiseArchive(archive.path)) continue;
+        for (const auto& entry : archive.index.entries()) {
+            const auto& name = entry.normalizedName;
+            if (!name.ends_with(".bnk") || (name.find("weapon") == std::string::npos &&
+                name.find("wpn") == std::string::npos && name.find("ship") == std::string::npos)) continue;
+            const auto cost = (std::max)(entry.unpackedSize, entry.packedSize);
+            if (!cost || cost > bankBudget) continue;
+            bankBudget -= cost;
+            const auto bank = archive.index.readPayload(entry, cost);
+            if (!bank.ok) continue;
+            for (auto& [id, event] : events) {
+                if (!event.media.empty()) continue;
+                const std::array<unsigned char, 4> bytes{static_cast<unsigned char>(id),
+                    static_cast<unsigned char>(id >> 8u), static_cast<unsigned char>(id >> 16u),
+                    static_cast<unsigned char>(id >> 24u)};
+                if (std::search(bank.bytes.begin(), bank.bytes.end(), bytes.begin(), bytes.end()) ==
+                    bank.bytes.end()) continue;
+                const auto resolved = resolveWwiseBankEventMedia(bank.bytes, id);
+                if (!resolved.eventFound || !resolved.error.empty()) continue;
+                event.hirc = true;
+                event.bank = ship_speaker::label(entry.name);
+                event.media = resolved.mediaIds;
+            }
+            if (!missing() || !bankBudget) break;
+        }
+    }
+
+    // Collect only the few player samples we may actually use. A single pass
+    // over the existing archive directories avoids a full scan per variant.
+    struct Location { const Archive* owner{}; const WwiseBa2Entry* entry{}; };
+    std::unordered_map<std::uint32_t, Location> wanted;
+    for (const auto& fire : ship_speaker::fireEvents) {
+        auto& event = events.at(fire.id);
+        const auto rank = [&](std::uint32_t mid) {
+            const auto it = info.mediaById.find(mid);
+            return it == info.mediaById.end() ? 0 :
+                ship_speaker::shotRank(it->second, fire.family, fire.id, event.name);
+        };
+        std::vector<std::pair<int, std::uint32_t>> ranked;
+        for (const auto mid : event.media) {
+            if (const int score = rank(mid)) ranked.emplace_back(-score, mid);
+        }
+        std::sort(ranked.begin(), ranked.end());
+        describe(fire.id, event, true);
+        // The normal preview shows six IDs in numeric order. If no layer
+        // matches, record the rest too, once at bank preparation time.
+        if (fire.id == ship_speaker::horizonCannonId && ranked.empty()) {
+            const auto count = (std::min)(event.media.size(), std::size_t{48});
+            for (std::size_t i = 6; i < count; ++i) {
+                const auto mid = event.media[i];
+                std::ostringstream detail;
+                detail << "Ship cannon reference " << i + 1 << '/' << event.media.size() << " media=" << mid;
+                if (const auto it = info.mediaById.find(mid); it != info.mediaById.end()) {
+                    detail << " name=\"" << ship_speaker::label(it->second.shortName)
+                           << "\" path=\"" << ship_speaker::label(it->second.originalPath) << "\"";
+                } else detail << " missing-metadata";
+                result.diagnostics.push_back(detail.str());
+            }
+        }
+        event.media.clear();
+        for (const auto& candidate : ranked) {
+            if (event.media.size() == 3u) break;
+            event.media.push_back(candidate.second);
+            wanted.try_emplace(candidate.second);
+        }
+    }
+    // Hardware aliases can lack stream references. Report one real authored
+    // example per unresolved family to guide identification, never play it.
+    std::unordered_set<std::string_view> unresolved;
+    for (const auto& fire : ship_speaker::fireEvents) {
+        if (events.at(fire.id).media.empty()) unresolved.insert(fire.family);
+    }
+    for (const auto& [mid, media] : info.mediaById) {
+        if (unresolved.empty()) break;
+        if (!ship_speaker::shipName(media.shortName) && !ship_speaker::shipName(media.originalPath)) continue;
+        for (auto it = unresolved.begin(); it != unresolved.end(); ++it) {
+            if (!ship_speaker::shotRank(media, *it)) continue;
+            std::ostringstream hint;
+            hint << "Ship speaker catalog: unlinked-example-only family=" << *it << " media=" << mid
+                 << " name=\"" << ship_speaker::label(media.shortName)
+                 << "\" path=\"" << ship_speaker::label(media.originalPath) << "\"";
+            result.diagnostics.push_back(hint.str());
+            unresolved.erase(it);
+            break;
+        }
+    }
+    for (const auto& archive : catalog_->archives) {
+        if (wanted.empty()) break;
+        if (!isStarfieldWwiseArchive(archive.path)) continue;
+        const bool patch = isPatchArchive(archive.path);
+        for (const auto& entry : archive.index.entries()) {
+            std::string_view name(entry.normalizedName);
+            if (!name.ends_with(".wem")) continue;
+            name.remove_suffix(4);
+            const auto slash = name.find_last_of("\\/");
+            if (slash != std::string_view::npos) name.remove_prefix(slash + 1);
+            std::uint32_t mid{};
+            const auto parsed = std::from_chars(name.data(), name.data() + name.size(), mid);
+            if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size()) continue;
+            const auto it = wanted.find(mid);
+            if (it != wanted.end() && (patch || !it->second.owner)) it->second = { &archive, &entry };
+        }
+    }
+
+    constexpr auto limit = 2u * 1024u * 1024u;
+    for (const auto& fire : ship_speaker::fireEvents) {
+        const auto& event = events.at(fire.id);
+        std::ostringstream line;
+        line << "Ship speaker shot: event=0x" << std::hex << std::uppercase << fire.id << std::dec
+             << " family=" << fire.family;
+        if (event.media.empty()) line << " skipped=no-verified-player-fire-media";
+        for (const auto mid : event.media) {
+            const auto& m = info.mediaById.at(mid);
+            const auto& where = wanted.at(mid);
+            line << " media=" << mid << " source=\"" << ship_speaker::label(m.shortName)
+                 << "\" path=\"" << ship_speaker::label(m.originalPath) << "\"";
+            if (!where.entry) { line << " skipped=missing-WEM"; continue; }
+            if (where.entry->packedSize > limit || where.entry->unpackedSize > limit) {
+                line << " skipped=oversize"; continue;
+            }
+            if (!decoder) { line << " skipped=no-decoder"; continue; }
+            const auto payload = where.owner->index.readPayload(*where.entry, limit);
+            if (!payload.ok) { line << " skipped=" << payload.error; continue; }
+            try {
+                auto clip = decoder(payload.bytes, ship_speaker::shotGain);
+                if (!clip.prepared) {
+                    line << " decode-failed=\"" << ship_speaker::label(clip.error) << "\"";
+                    continue;
+                }
+                if (!ship_speaker::finishShot(clip.pcm)) { line << " skipped=invalid-PCM"; continue; }
+                line << " READY frames=" << clip.pcm.frames.size();
+                result.shots.emplace(fire.id, std::move(clip.pcm));
+                break;
+            } catch (...) {
+                line << " skipped=decode-exception";
+            }
+        }
+        result.diagnostics.push_back(line.str());
+    }
+    return result;
 }
 
 std::vector<std::uint32_t> sds::WwiseEventMediaResolver::musicSelectionReconTargetEvents() const

@@ -16,6 +16,18 @@
 
 namespace sds
 {
+    // Custom weapons can borrow the same immutable profile and PCM as a
+    // built-in weapon. Record which one requested this cue at submission.
+    struct WeaponSpeakerSource
+    {
+        std::string_view weaponIdentity{};
+        bool custom{};
+
+        // Older callbacks that only inspect the profile name still see
+        // the selected donor identity, including for borrowed handling cues.
+        [[nodiscard]] constexpr operator std::string_view() const noexcept { return weaponIdentity; }
+    };
+
     struct WeaponSpeakerPlaybackStats
     {
         std::size_t cachedVariants{ 0 };
@@ -56,14 +68,14 @@ namespace sds
     public:
         using SubmitCallback = std::function<bool(
             const PreparedSpeakerPcm&,
-            std::string_view weaponIdentity,
+            WeaponSpeakerSource source,
             std::string_view action,
             std::uint32_t eventId,
             std::uint32_t mediaId,
             std::uint8_t variant)>;
         using PersistentStartCallback = std::function<bool(
             PersistentPreparedSpeakerPcm,
-            std::string_view weaponIdentity,
+            WeaponSpeakerSource source,
             std::uint32_t eventId,
             std::uint32_t mediaId,
             std::uint8_t variant)>;

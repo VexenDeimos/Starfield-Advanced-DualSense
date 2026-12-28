@@ -22,6 +22,10 @@ namespace sds
         [[nodiscard]] std::uint64_t persistentOwner() const noexcept;
         void render(std::span<StereoSpeakerFrame> output) noexcept;
         void clearPrepared() noexcept;
+        void clearPrepared(SpeakerCategory category) noexcept;
+        // Remove only the specified category, including persistent playback.
+        // Return true if a persistent voice was removed.
+        bool clearCategory(SpeakerCategory category) noexcept;
         void clear() noexcept;
 
         [[nodiscard]] bool empty() const noexcept { return _voices.empty() && !_persistent; }
@@ -35,6 +39,9 @@ namespace sds
             std::vector<StereoSpeakerFrame> frames{};
             std::size_t cursor{ 0 };
             float gain{ 1.0F };
+            SpeakerCategory category{ SpeakerCategory::Comms };
+            std::shared_ptr<const VoiceSegment> exclusiveVoice{};
+            SpeakerLevel level{};
         };
 
         struct PersistentLayer
@@ -49,6 +56,8 @@ namespace sds
             std::uint64_t owner{ 0 };
             std::vector<PersistentLayer> layers{};
             float gainScale{ 1.0F };
+            SpeakerCategory category{ SpeakerCategory::Weapons };
+            SpeakerLevel level{};
         };
 
         bool addVoice(Voice voice);

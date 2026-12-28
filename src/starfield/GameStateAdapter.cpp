@@ -1,3 +1,12 @@
+#include <StarfieldDualSense/PowerSelectionTrial.h>
+#include <StarfieldDualSense/PowerFailureFeedback.h>
+#include <StarfieldDualSense/PowerCallRecon.h>
+#include <StarfieldDualSense/EdgePcGlyphProbe.h>
+#include <StarfieldDualSense/EdgeUsbGlyphProbe.h>
+#include <StarfieldDualSense/EdgeNativeActionMailbox.h>
+#include <StarfieldDualSense/GyroAimMailbox.h>
+#include <StarfieldDualSense/SpeakerInputActivity.h>
+#include <StarfieldDualSense/EdgeCombatDispatch.h>
 #include <StarfieldDualSense/GameStateAdapter.h>
 #include <StarfieldDualSense/ShipDualTriggerRouter.h>
 #include <StarfieldDualSense/HapticTypes.h>
@@ -12,6 +21,7 @@
 #include <RE/B/BGSInventoryItem.h>
 #include <RE/B/BGSInventoryList.h>
 
+#include <SFSE/SFSE.h>
 #include <REL/ASM.h>
 #include <REL/Trampoline.h>
 #include <REL/Relocation.h>
@@ -31,6 +41,7 @@
 #include <map>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -255,6 +266,280 @@ namespace
                    sizeof(value),
                    &bytesRead) != FALSE &&
             bytesRead == sizeof(value);
+    }
+
+    // Phase 9 B9: observation only, no alternate casting or power changes.
+    struct alignas(8) PowerCallCapture {
+        volatile LONG guard{0};
+        std::uint32_t pad{0};
+        std::uint64_t sequence{0}, caster{0}, spell{0}, arg3{0}, arg4{0};
+    };
+    static_assert(offsetof(PowerCallCapture,sequence)==8);
+    static_assert(offsetof(PowerCallCapture,caster)==16);
+    static_assert(offsetof(PowerCallCapture,spell)==24);
+    static_assert(offsetof(PowerCallCapture,arg3)==32);
+    static_assert(offsetof(PowerCallCapture,arg4)==40);
+    static_assert(sizeof(PowerCallCapture)==48);
+    PowerCallCapture g_powerCallCapture{};
+    std::atomic_bool g_powerCallProbeInstalled{false};
+
+    bool installPowerCallRecon() noexcept {
+        namespace p=sds::powerRecon;
+        if (g_powerCallProbeInstalled.load(std::memory_order_acquire)) return true;
+        if (!sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire)) return false;
+        try {
+            const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+            IMAGE_DOS_HEADER dos{};
+            IMAGE_NT_HEADERS64 nt{};
+            if (!safeReadValue(base,dos) || dos.e_magic!=IMAGE_DOS_SIGNATURE ||
+                dos.e_lfanew<=0 || dos.e_lfanew>0x1000000 ||
+                !safeReadValue(base+static_cast<std::uintptr_t>(dos.e_lfanew),nt) ||
+                nt.Signature!=IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+                nt.FileHeader.TimeDateStamp!=p::kTimestamp || nt.OptionalHeader.SizeOfImage!=p::kImageSize) return false;
+            auto handler=p::kHandler;
+            auto callee=p::kCalleePrefix;
+            if (!safeReadValue(base+p::kHandlerRva,handler) || handler!=p::kHandler ||
+                !safeReadValue(base+p::kCalleeRva,callee) || callee!=p::kCalleePrefix) return false;
+            auto& trampoline=REL::GetTrampoline();
+            if (trampoline.empty() || trampoline.free_size()<p::kStubSize+16u) return false;
+            const auto stub=p::makeStub(reinterpret_cast<std::uintptr_t>(&g_powerCallCapture),base+p::kCalleeRva);
+            auto* memory=static_cast<std::uint8_t*>(trampoline.allocate(stub.size()));
+            if (!memory) return false;
+            std::memcpy(memory,stub.data(),stub.size());
+            if (!::FlushInstructionCache(::GetCurrentProcess(),memory,stub.size())) return false;
+            const auto site=base+p::kSiteRva;
+            const auto patch=sds::buildRel32CallPatch(site,reinterpret_cast<std::uintptr_t>(memory));
+            if (!patch) return false;
+            std::array<std::uint8_t,5> original{};
+            constexpr std::array<std::uint8_t,5> expected{0xE8,0x3B,0x87,0x49,0x00};
+            if (!safeReadValue(site,original) || original!=expected) return false;
+            if (!REL::WriteSafe(site,patch->data(),patch->size())) return false;
+            g_powerCallProbeInstalled.store(true,std::memory_order_release);
+            return true;
+        } catch (...) { return false; }
+    }
+
+    struct PowerCallSample { std::uint64_t sequence{},caster{},spell{},arg3{},arg4{}; };
+    bool takePowerCallSample(PowerCallSample& result) noexcept {
+        if (!g_powerCallProbeInstalled.load(std::memory_order_acquire)) return false;
+        if (::InterlockedCompareExchange(&g_powerCallCapture.guard,1,0)!=0) return false;
+        result={g_powerCallCapture.sequence,g_powerCallCapture.caster,g_powerCallCapture.spell,
+                g_powerCallCapture.arg3,g_powerCallCapture.arg4};
+        ::InterlockedExchange(&g_powerCallCapture.guard,0);
+        return result.sequence!=0;
+    }
+
+
+    // B12: the native HUD failure notification intentionally ignores any
+    // spell other than the equipped power. Redirect the return of its one
+    // lookup call only for an exact, current, one-shot Edge power claim.
+    // The live equipped slot, actual cast request, and energy never change.
+    using FailureClaim = sds::EdgeNativeActionMailbox::SpecificClaim;
+    sds::powerFeedback::Authorization<FailureClaim> g_failureFeedback;
+    std::atomic_bool g_failureFeedbackInstalled{false};
+    using HudFailureLookup = std::uintptr_t (*)(std::uint32_t);
+    std::atomic<HudFailureLookup> g_originalHudFailureLookup{nullptr};
+
+    std::uintptr_t hudFailureLookup(std::uint32_t id) noexcept {
+        const auto original=g_originalHudFailureLookup.load(std::memory_order_acquire);
+        if(!original) return 0;
+        const auto resolved=original(id);
+        if(!resolved || !g_failureFeedbackInstalled.load(std::memory_order_acquire)) return resolved;
+        try {
+            const auto base=g_starfieldModuleBase.load(std::memory_order_acquire);
+            if(!base || !sds::edgeSpecificPowerReady.load(std::memory_order_acquire) ||
+                !sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire) ||
+                !(sds::edgePhase3TransportMask.load(std::memory_order_acquire)&3u)) return resolved;
+            std::uintptr_t player=0,equipped=0;
+            if(!safeReadValue(base+sds::powerRecon::kPlayerGlobalRva,player) || !player ||
+                !safeReadValue(player+0x338,equipped) || !equipped || resolved==equipped) return resolved;
+            const auto ticket=g_failureFeedback.consume(player,resolved,equipped,id,
+                std::chrono::steady_clock::now());
+            if(!ticket || sds::edgePhase3TransportMask.load(std::memory_order_acquire)!=sds::edgePhase3TransportBit(ticket->claim.transport)) return resolved;
+            // Validate the original failed form AND the comparison surrogate.
+            // Native virtual spell-type validation still runs on the surrogate.
+            std::uint32_t actual=0,playerForm=0,equippedId=0;
+            std::uint8_t type=0,equippedType=0,playerType=0;
+            DWORD pid=0;
+            if(const auto hwnd=::GetForegroundWindow()) ::GetWindowThreadProcessId(hwnd,&pid);
+            if(pid!=::GetCurrentProcessId() ||
+                !safeReadValue(player+0x28,playerForm) || playerForm!=0x14u ||
+                !safeReadValue(player+0x2E,playerType) || playerType!=0x4Bu ||
+                !safeReadValue(resolved+0x28,actual) || actual!=id ||
+                !safeReadValue(resolved+0x2E,type) || type!=0x1Cu ||
+                !safeReadValue(equipped+0x28,equippedId) || !equippedId ||
+                !safeReadValue(equipped+0x2E,equippedType) || equippedType!=0x1Cu ||
+                !sds::edgeNativeActionMailbox().specificClaimCurrent(ticket->claim,
+                    std::chrono::steady_clock::now())) return resolved;
+            std::uintptr_t currentPlayer=0,currentEquipped=0;
+            if(!safeReadValue(base+sds::powerRecon::kPlayerGlobalRva,currentPlayer) || currentPlayer!=player ||
+                !safeReadValue(player+0x338,currentEquipped) || currentEquipped!=equipped) return resolved;
+            try { REX::INFO("EDGE PHASE9 B12 H1 FEEDBACK: native HUD rejection matched requested=0x{:08X} equipped=0x{:08X}; notify only",id,equippedId); } catch (...) {}
+            return equipped; // this lookup's only consumer is the HUD notification filter
+        } catch (...) { return resolved; }
+    }
+
+    bool installPowerFailureFeedback() noexcept {
+        namespace p=sds::powerFeedback;
+        if(g_failureFeedbackInstalled.load(std::memory_order_acquire)) return true;
+        const auto fail=[](const char* reason) noexcept {
+            try { REX::INFO("EDGE PHASE9 B12 H1 FEEDBACK: install rejected reason={}",reason); } catch (...) {}
+            return false;
+        };
+        if(!g_powerCallProbeInstalled.load(std::memory_order_acquire)) return fail("cast-observer-inactive");
+        if(!sds::edgeSpecificPowerReady.load(std::memory_order_acquire)) return fail("selector-inactive");
+        try {
+            const auto base=g_starfieldModuleBase.load(std::memory_order_acquire);
+            if(!base) return fail("module-base-unavailable");
+            auto verifyHud=[&](const char* stage) noexcept {
+                auto code=p::kHudCode;
+                if(!safeReadValue(base+p::kHudContext,code)) {
+                    try { REX::INFO("EDGE PHASE9 B12 H1 FEEDBACK: HUD signature read failed stage={}",stage); } catch (...) {}
+                    return false;
+                }
+                const auto mismatch=std::mismatch(code.begin(),code.end(),p::kHudCode.begin());
+                if(mismatch.first!=code.end()) {
+                    const auto offset=static_cast<std::size_t>(mismatch.first-code.begin());
+                    try { REX::INFO("EDGE PHASE9 B12 H1 FEEDBACK: HUD signature mismatch stage={} rva=0x{:X} expected=0x{:02X} actual=0x{:02X}",
+                        stage,p::kHudContext+offset,static_cast<unsigned>(*mismatch.second),static_cast<unsigned>(*mismatch.first)); } catch (...) {}
+                    return false;
+                }
+                return true;
+            };
+            if(!verifyHud("initial")) return fail("signature-check");
+            auto& trampoline=REL::GetTrampoline();
+            constexpr std::size_t required=sizeof(REL::ASM::JMP14)+150u;
+            const auto available=trampoline.free_size();
+            try { REX::INFO("EDGE PHASE9 B12 H1 FEEDBACK: signature verified; trampoline available={} required={}",available,required); } catch (...) {}
+            if(trampoline.empty() || available<required) return fail("trampoline-reserve");
+            const auto island=trampoline.allocate_branch5(reinterpret_cast<std::uintptr_t>(&hudFailureLookup));
+            const auto patch=sds::buildRel32CallPatch(base+p::kLookupSite,island);
+            if(!patch) return fail("branch-island-out-of-rel32-range");
+            if(!verifyHud("before-write")) return fail("signature-changed");
+            g_originalHudFailureLookup.store(reinterpret_cast<HudFailureLookup>(base+p::kLookup),std::memory_order_release);
+            // Always forward to original even if a callback arrives before
+            // install is published. Do not retry or replace live trampoline.
+            const bool wrote=REL::WriteSafe(base+p::kLookupSite,patch->data(),patch->size());
+            ::FlushInstructionCache(::GetCurrentProcess(),reinterpret_cast<void*>(base+p::kLookupSite),patch->size());
+            std::array<std::uint8_t,5> actual{};
+            if(!safeReadValue(base+p::kLookupSite,actual)) return fail("patch-readback-failed");
+            if(actual!=*patch) return fail(wrote?"patch-readback-mismatch":"patch-write-failed");
+            g_failureFeedbackInstalled.store(true,std::memory_order_release);
+            try { REX::INFO("EDGE PHASE9 B12 H1 FEEDBACK: HUD call verified; trampoline remaining={}",trampoline.free_size()); } catch (...) {}
+            return true;
+        } catch (...) { return fail("exception"); }
+    }
+
+    // B10: alternate selection only within the already validated vanilla
+    // handler; never write player+0x338, never force a cast or alter energy.
+    // The exact Actor.HasSpell registered wrapper uses only actor and spell on
+    // its valid-argument path. Reject all unverified objects before calling it.
+    std::uintptr_t resolveSpecificPower(std::uintptr_t player,std::uintptr_t equipped,
+                                       const RE::ButtonEvent* event) noexcept {
+        const auto base=g_starfieldModuleBase.load(std::memory_order_acquire);
+        if(!base || !event || !sds::edgeSpecificPowerReady.load(std::memory_order_acquire)) return equipped;
+        std::uintptr_t vt=0;
+        if(!safeReadValue(reinterpret_cast<std::uintptr_t>(event),vt) || vt!=base+kButtonEventPrimaryVtableRva ||
+            event->eventType!=RE::InputEvent::EventType::kButton || event->deviceType!=RE::InputEvent::DeviceType::kGamepad) return equipped;
+        // The established BT physical replay producer uses deviceID 0, as
+        // confirmed by the B2 semantic traces and the actual enqueue path.
+        const auto transport=event->deviceID?sds::ConnectionType::Usb:sds::ConnectionType::Bluetooth;
+        auto& mailbox=sds::edgeNativeActionMailbox();
+        // A later native selection supersedes any prior HUD authorization.
+        if(g_failureFeedbackInstalled.load(std::memory_order_acquire) &&
+            sds::edgePhase3TransportMask.load(std::memory_order_acquire)==sds::edgePhase3TransportBit(transport)) {
+            try { g_failureFeedback.clear(); } catch (...) {}
+        }
+        const auto claim=mailbox.claimSpecificPower(event->deviceID,std::chrono::steady_clock::now(),transport);
+        if(!claim) return equipped; // ordinary equipped-power input
+        const auto requested=sds::edgeSpecificPowerForm(claim->action);
+        auto logResult=[&](const char* reason,std::uint32_t original=0u) noexcept {
+            try { REX::INFO("EDGE PHASE9 B13 POWER: requested=0x{:08X} equipped=0x{:08X} rankPerk=0x{:08X} result={} transport={}",requested,original,sds::edgeSpecificPowerRankPerk(claim->action),reason,transport==sds::ConnectionType::Usb?"USB":"BT"); } catch (...) {}
+        };
+        if(!claim->allowed) {logResult("CANCELLED");return 0;}
+        try {
+            const auto* name=event->strUserEvent.c_str();
+            if(event->value!=0.0F || !name || std::string_view(name)!="StarbornPower" || (event->idCode!=0x0400 && event->idCode!=0x0800)) {logResult("EVENT_REJECTED");return 0;}
+            DWORD pid=0;
+            if(const auto hwnd=::GetForegroundWindow()) ::GetWindowThreadProcessId(hwnd,&pid);
+            std::uintptr_t singleton=0, current=0;
+            std::uint32_t playerForm=0,originalForm=0;
+            std::uint8_t playerType=0;
+            if(!requested || pid!=::GetCurrentProcessId() || !sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire) ||
+                sds::edgePhase3TransportMask.load(std::memory_order_acquire)!=sds::edgePhase3TransportBit(transport) ||
+                (transport==sds::ConnectionType::Usb && event->deviceID!=sds::edgeUsbObservedDeviceId.load(std::memory_order_acquire)) ||
+                !safeReadValue(base+sds::powerRecon::kPlayerGlobalRva,singleton) || singleton!=player || !player ||
+                !safeReadValue(player+0x28,playerForm) || playerForm!=0x14u ||
+                !safeReadValue(player+0x2E,playerType) || playerType!=0x4Bu ||
+                !safeReadValue(player+0x338,current) || current!=equipped) {logResult("CONTEXT_REJECTED");return 0;}
+            if(equipped) (void)safeReadValue(equipped+0x28,originalForm);
+            auto* form=RE::TESForm::LookupByID(requested);
+            const auto selected=reinterpret_cast<std::uintptr_t>(form);
+            std::uint32_t actual=0;std::uint8_t type=0;
+            if(!selected || !safeReadValue(selected+0x28,actual) || actual!=requested ||
+                !safeReadValue(selected+0x2E,type) || type!=0x1Cu) {logResult("FORM_REJECTED",originalForm);return 0;}
+            // Signature is rechecked before using the wrapper. Null VM and stack
+            // ID are unused on its verified nonnull SPEL argument branch.
+            auto sig=sds::powerTrial::kHasSpellSignature;
+            if(!safeReadValue(base+sds::powerTrial::kHasSpell,sig) || sig!=sds::powerTrial::kHasSpellSignature) {
+                logResult("OWNERSHIP_SIGNATURE_REJECTED",originalForm);return 0;
+            }
+            using HasSpell=bool(*)(void*,std::uint32_t,void*,void*);
+            if(!reinterpret_cast<HasSpell>(base+sds::powerTrial::kHasSpell)(nullptr,0,reinterpret_cast<void*>(player),form)) {
+                logResult("NOT_OWNED",originalForm);return 0;
+            }
+            pid=0;if(const auto hwnd=::GetForegroundWindow()) ::GetWindowThreadProcessId(hwnd,&pid);
+            if(pid!=::GetCurrentProcessId() || sds::edgePhase3TransportMask.load(std::memory_order_acquire)!=sds::edgePhase3TransportBit(transport) ||
+                !sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire) ||
+                !mailbox.specificClaimCurrent(*claim,std::chrono::steady_clock::now())) {logResult("CANCELLED_AFTER_LOOKUP",originalForm);return 0;}
+            if(g_failureFeedbackInstalled.load(std::memory_order_acquire) && equipped && selected!=equipped) {
+                // Feedback is optional: a bookkeeping failure must never
+                // change the outcome of an already-authorized native cast.
+                try { g_failureFeedback.arm({*claim,player,selected,equipped,requested,
+                    std::chrono::steady_clock::now()}); } catch (...) {}
+            }
+            logResult("SELECTED_OWNED_SPELL",originalForm);
+            return selected; // vanilla handler checks and original cast path continue
+        } catch (...) {logResult("EXCEPTION_REJECTED");return 0;}
+    }
+    RUNTIME_FUNCTION g_powerTrialUnwind{};
+    bool installSpecificPowerTrial() noexcept {
+        namespace p=sds::powerTrial;
+        if(sds::edgeSpecificPowerReady.load(std::memory_order_acquire)) return true;
+        if(!g_powerCallProbeInstalled.load(std::memory_order_acquire)) return false;
+        try {
+            const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+            auto ctx=p::kSelectionContext;auto getter=p::kGetterPrefix;
+            auto has=p::kHasSpellSignature;auto reg=p::kRegistrationSignature;
+            if(!base || !safeReadValue(base+0x12BE6A4u,ctx) || ctx!=p::kSelectionContext ||
+                !safeReadValue(base+p::kGetter,getter) || getter!=p::kGetterPrefix ||
+                !safeReadValue(base+p::kHasSpell,has) || has!=p::kHasSpellSignature ||
+                !safeReadValue(base+p::kRegistration,reg) || reg!=p::kRegistrationSignature) return false;
+            constexpr auto shim=p::makeShim(0,0);
+            constexpr std::size_t unwindOffset=(shim.size()+3u)&~std::size_t(3u);
+            constexpr auto unwind=p::kUnwindInfo;
+            auto& trampoline=REL::GetTrampoline();
+            // Preserve enough near-module space for existing selector, merge,
+            // and audio hooks that are installed later during startup.
+            if(trampoline.empty() || trampoline.free_size()<unwindOffset+unwind.size()+3u+150u) return false;
+            auto* raw=static_cast<std::uint8_t*>(trampoline.allocate(unwindOffset+unwind.size()+3u));
+            if(!raw) return false;
+            auto* memory=reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(raw)+3u)&~std::uintptr_t(3u));
+            const auto bytes=p::makeShim(reinterpret_cast<std::uintptr_t>(&resolveSpecificPower),base+p::kGetter);
+            std::memcpy(memory,bytes.data(),bytes.size());std::memcpy(memory+unwindOffset,unwind.data(),unwind.size());
+            if(!::FlushInstructionCache(::GetCurrentProcess(),memory,unwindOffset+unwind.size())) return false;
+            const auto patch=sds::buildRel32CallPatch(base+p::kSite,reinterpret_cast<std::uintptr_t>(memory));
+            if(!patch || !safeReadValue(base+0x12BE6A4u,ctx) || ctx!=p::kSelectionContext) return false;
+            g_powerTrialUnwind.BeginAddress=0;g_powerTrialUnwind.EndAddress=static_cast<DWORD>(p::kShimCodeSize);
+            g_powerTrialUnwind.UnwindData=static_cast<DWORD>(unwindOffset);
+            if(!::RtlAddFunctionTable(&g_powerTrialUnwind,1,reinterpret_cast<DWORD64>(memory))) return false;
+            (void)REL::WriteSafe(base+p::kSite,patch->data(),patch->size());
+            ::FlushInstructionCache(::GetCurrentProcess(),reinterpret_cast<void*>(base+p::kSite),patch->size());
+            std::array<std::uint8_t,5> actual{};
+            if(!safeReadValue(base+p::kSite,actual) || actual!=*patch) return false;
+            sds::edgeSpecificPowerReady.store(true,std::memory_order_release);
+            return true;
+        } catch (...) {return false;}
     }
 
     struct TargetHitSourceProbe
@@ -1380,6 +1665,7 @@ bool sds::GameStateAdapter::registerSinks()
     equipSource->RegisterSink(this);
     ui->RegisterSink<RE::MenuOpenCloseEvent>(this);
 
+    _securityMenuOpen.store(ui->IsMenuOpen(RE::BSFixedString("SecurityMenu")), std::memory_order_release);
     _mainMenuOpen.store(
         ui->IsMenuOpen(RE::BSFixedString("MainMenu")),
         std::memory_order_release);
@@ -1417,6 +1703,16 @@ bool sds::GameStateAdapter::registerSinks()
     if (!registerLandVehicleDriverEventReconSink()) {
         log("Land vehicle recon: VehicleDriverEnterExitEvent source unavailable; camera corroboration will continue diagnostic-only");
     }
+    log(installPowerCallRecon() ?
+        "EDGE PHASE9 B9 POWER CALL RECON: ACTIVE site=0x12BE730 target=0x1756E70; passive capture only" :
+        "EDGE PHASE9 B9 POWER CALL RECON: INACTIVE (runtime/signature/trampoline/patch guard); normal casting unchanged");
+    log(installSpecificPowerTrial() ?
+        "EDGE PHASE9 B13 POWER: ACTIVE; 24 verified base-game spell forms; native rank perks, ownership and cast path; USB+BT" :
+        "EDGE PHASE9 B13 POWER: INACTIVE; specific power targets cannot synthesize input");
+    log("EDGE PHASE9 B15 POWER ARBITRATION: USB+BT first-press priority; report-boundary handoff veto; native neutral and release lease; no queued casts");
+    log(installPowerFailureFeedback() ?
+        "EDGE PHASE9 B12 H1 FEEDBACK: ACTIVE; one-shot native HUD failure notification for verified mapped power" :
+        "EDGE PHASE9 B12 H1 FEEDBACK: INACTIVE; Build 11 casting behavior unchanged");
     _nextLandVehicleReconPoll = std::chrono::steady_clock::now();
     _nextLandVehicleSummaryLog = _nextLandVehicleReconPoll;
     log("CTD RESTORE: runtimeTick active; semantic and ship direct hooks active");
@@ -1536,9 +1832,11 @@ bool sds::GameStateAdapter::installSemanticBroadcasterDiagnosticHook()
 
     auto& trampoline = REL::GetTrampoline();
     if (trampoline.empty()) {
-        // Reserve enough near-module space for the existing semantic/origin observers
-        // plus the passive v0.3.62-r2 ship flight-control capture stub.
-        trampoline.create(512, reinterpret_cast<void*>(target));
+        // B12 H1: size the shared near-module pool for all existing hooks
+        // plus the native power-failure HUD call island. Only create while
+        // empty: replacing a live trampoline would invalidate active hooks.
+        trampoline.create(1024, reinterpret_cast<void*>(target));
+        log("EDGE PHASE9 B12 H1: initial shared trampoline capacity=1024");
     }
     if (trampoline.free_size() < 64) {
         log("Semantic observer: CommonLib trampoline has insufficient free space");
@@ -2157,6 +2455,34 @@ void sds::GameStateAdapter::observeSemanticButton(
             );
 
         if (presentationKeyboardMouseInput) {
+            // Phase 7 B1: correlate only. The native ButtonEvent is already
+            // vtable-validated above. Never interpret a nearby physical or
+            // injected hook count as permission to change game presentation.
+            if (sds::edgePhase3RuntimeEnabled.load(std::memory_order_relaxed)) {
+                const auto transport=sds::edgePhase3TransportMask.load(std::memory_order_relaxed);
+                if(transport==1u || transport==2u) {
+                    const auto dev=presentationKeyboard ? sds::EdgePcGlyphProbe::Device::Keyboard : sds::EdgePcGlyphProbe::Device::Mouse;
+                    if(const auto sample=sds::edgePcGlyphProbe.sample(dev,
+                            sds::EdgePcGlyphProbe::millis(std::chrono::steady_clock::now()))) {
+                        std::array<std::uint8_t,0x60> snapshot{};
+                        const bool readable=presentationButton && safeReadValue(presentationEventAddress,snapshot);
+                        const int tag=readable?sds::EdgePcGlyphProbe::tagOffset(snapshot):-1;
+                        char message[320]{};
+                        const int n=std::snprintf(message,sizeof(message),
+                            "EDGE PHASE7 B1 NATIVE PC: transport=%s device=%s event=%s selfEpoch=%llu physicalEpoch=%llu otherEpoch=%llu sample=%s tagOffset=%d tagReadable=%s policy=unchanged",
+                            transport==1u?"USB":"BT",presentationKeyboard?"keyboard":"mouse",presentationButton?"button":"motion",
+                            static_cast<unsigned long long>(sample->counts.self),static_cast<unsigned long long>(sample->counts.physical),
+                            static_cast<unsigned long long>(sample->counts.other),sample->selfChanged?"self-advanced":"external-window",tag,readable?"yes":"no");
+                        if(n>0 && static_cast<std::size_t>(n)<sizeof(message)) log(std::string_view(message,static_cast<std::size_t>(n)));
+                    }
+                }
+            }
+            if (sds::kEdgePhase4ControllerTest &&
+                sds::edgePhase3RuntimeEnabled.load(std::memory_order_relaxed) &&
+                sds::edgePhase3TransportMask.load(std::memory_order_relaxed)==1u &&
+                !g_bluetoothPhysicalBridgeActive.load(std::memory_order_relaxed)) {
+                sds::edgeUsbGlyphPcEpoch.fetch_add(1,std::memory_order_relaxed);
+            }
             notifyInputPresentationDevice(
                 InputPresentationDevice::KeyboardMouse);
         }
@@ -2237,7 +2563,9 @@ void sds::GameStateAdapter::observeSemanticButton(
                         }
                     }
                 }
-                else if (btCorrectionId == 12) {
+                // The security UI owns pattern selection, including the
+                // first right-stick event when switching back from a mouse.
+                else if (btCorrectionId == 12 && !securityMenuOpen()) {
                     auto* btCorrectionUserEvent =
                         reinterpret_cast<RE::BSFixedString*>(
                             reinterpret_cast<std::uint8_t*>(event) +
@@ -2297,6 +2625,118 @@ void sds::GameStateAdapter::observeSemanticButton(
             return;
         }
 
+        // Phase 9 B2: bounded read-only reconnaissance for the equipped-power action.
+        // Do not infer an injectable action from the control label or a bumper chord.
+        if (sds::edgePhase3RuntimeEnabled.load(std::memory_order_relaxed) && userEvent[0] &&
+            (button->value <= 0.0F || button->heldDownSecs <= 0.150F)) {
+            const std::string_view name(userEvent);
+            constexpr std::string_view needle="power";
+            const auto hasPower = std::search(name.begin(),name.end(),needle.begin(),needle.end(),
+                [](char a,char b){return (a>='A' && a<='Z'?a+('a'-'A'):a)==b;})!=name.end();
+            const bool pad=button->deviceType==RE::InputEvent::DeviceType::kGamepad;
+            const auto id=static_cast<unsigned>(button->idCode);
+            // Catch resolved bumper/chord or unusual gamepad events even if the
+            // semantic name does not include Power. Separate budgets protect
+            // power events from ordinary controller activity.
+            const bool candidate=pad && (id==0x0100u || id==0x0200u || id==0x0400u || id==0x0800u ||
+                (!sds::edgeControllerIndex(id) && id!=9u && id!=10u));
+            static std::atomic_uint powerTraceCount{0},otherTraceCount{0};
+            if ((hasPower && powerTraceCount.fetch_add(1u,std::memory_order_relaxed)<240u) ||
+                (!hasPower && candidate && otherTraceCount.fetch_add(1u,std::memory_order_relaxed)<240u)) {
+                std::uint64_t packed=0;
+                std::memcpy(&packed,&button->unk50,sizeof(packed));
+                char trace[480]{};
+                std::snprintf(trace,sizeof(trace),
+                    "EDGE PHASE9 B2 POWER RECON: semantic='%s' device=%u id=0x%X deviceId=%u status=%u disabled=%s packed=0x%016llX timeCode=%u value=%.3f held=%.3f",
+                    userEvent,static_cast<unsigned>(button->deviceType),id,static_cast<unsigned>(button->deviceID),
+                    static_cast<unsigned>(button->status),button->disabled?"yes":"no",static_cast<unsigned long long>(packed),
+                    static_cast<unsigned>(button->timeCode),static_cast<double>(button->value),static_cast<double>(button->heldDownSecs));
+                log(trace);
+            }
+        }
+
+        // Phase 4: observe genuine gamepad identity before sending USB raw
+        // controller events. The USB native device ID varies across sessions.
+        if (sds::kEdgePhase4ControllerTest &&
+            sds::edgePhase3RuntimeEnabled.load(std::memory_order_relaxed) &&
+            sds::edgePhase3TransportMask.load(std::memory_order_relaxed) == 1u &&
+            !g_bluetoothPhysicalBridgeActive.load(std::memory_order_acquire) &&
+            button->deviceType == RE::InputEvent::DeviceType::kGamepad &&
+            button->deviceID != 0 && userEvent[0] != '\0' &&
+            (sds::edgeControllerIndex(static_cast<std::uint32_t>(button->idCode)) ||
+             button->idCode == 9 || button->idCode == 10 || button->idCode == 0x4000 ||
+             button->idCode == 0x2000 || button->idCode == 0x0008)) {
+            unsigned expected = 0;
+            if (sds::edgeUsbObservedDeviceId.compare_exchange_strong(expected,
+                    static_cast<unsigned>(button->deviceID), std::memory_order_relaxed)) {
+                char identity[128]{};
+                std::snprintf(identity,sizeof(identity),"EDGE PHASE4 B1: USB physical identity=%u",static_cast<unsigned>(button->deviceID));
+                log(identity);
+            }
+        }
+        if (sds::kEdgePhase4ControllerTest &&
+            sds::edgePhase3RuntimeEnabled.load(std::memory_order_relaxed) &&
+            sds::edgePhase3TransportMask.load(std::memory_order_relaxed) != 0 &&
+            button->deviceType == RE::InputEvent::DeviceType::kGamepad &&
+            sds::edgeControllerIndex(static_cast<std::uint32_t>(button->idCode)) &&
+            (button->value <= 0.0F || button->heldDownSecs <= 0.045F)) {
+            static std::atomic_uint edgeDigitalObsCount{0};
+            if (edgeDigitalObsCount.fetch_add(1u,std::memory_order_relaxed)<400u) {
+                char trace[320]{};
+                std::snprintf(trace,sizeof(trace),
+                    "EDGE PHASE4 B1 OBS: button=%s semantic='%s' id=0x%04X deviceId=%u timeCode=%u value=%.3f held=%.3f status=%u disabled=%s",
+                    sds::edgeControllerName(static_cast<std::uint32_t>(button->idCode)),userEvent,
+                    static_cast<unsigned>(button->idCode),static_cast<unsigned>(button->deviceID),
+                    static_cast<unsigned>(button->timeCode),static_cast<double>(button->value),
+                    static_cast<double>(button->heldDownSecs),static_cast<unsigned>(button->status),
+                    button->disabled?"yes":"no");
+                log(trace);
+            }
+        }
+
+        // Phase 3 combat reconnaissance: log only resolved native trigger
+        // boundaries, before the existing mapped-shortcut filter.
+        // Build 2 also traces the first and last frames of mapped combat.
+        if (sds::edgePhase3RuntimeEnabled.load(std::memory_order_relaxed) &&
+            sds::edgePhase3TransportMask.load(std::memory_order_relaxed) != 0 &&
+            button->deviceType == RE::InputEvent::DeviceType::kGamepad &&
+            (button->idCode == 9 || button->idCode == 10) && userEvent[0] != '\0') {
+            const bool edge = button->value <= 0.0F || button->heldDownSecs <= 0.045F;
+            // Independent bounded metadata trace, including physical controls.
+            // Match the PRE record by timeCode; not every observed event is ours.
+            static std::atomic_uint combatMetadataTraceCount[2]{};
+            // B6: extend the bounded Aim trace to compare steady cadence.
+            const bool metadataEdge = button->value <= 0.0F ||
+                button->heldDownSecs <= (button->idCode == 9 ? 0.150F : 0.045F);
+            if (metadataEdge &&
+                combatMetadataTraceCount[button->idCode == 9 ? 0 : 1].fetch_add(
+                    1u, std::memory_order_relaxed) < 160u) {
+                std::uint64_t actualPacked = 0;
+                std::memcpy(&actualPacked, &button->unk50, sizeof(actualPacked));
+                char meta[384]{};
+                std::snprintf(meta, sizeof(meta),
+                    "EDGE PHASE3 B7 OBS: semantic='%s' id=%u deviceId=%u status=%u disabled=%s packed=0x%016llX timeCode=%u value=%.3f held=%.3f",
+                    userEvent, static_cast<unsigned>(button->idCode),
+                    static_cast<unsigned>(button->deviceID), static_cast<unsigned>(button->status),
+                    button->disabled ? "yes" : "no", static_cast<unsigned long long>(actualPacked),
+                    static_cast<unsigned>(button->timeCode),
+                    static_cast<double>(button->value), static_cast<double>(button->heldDownSecs));
+                log(meta);
+            }
+            static std::atomic_uint combatTraceCount{0};
+            if (edge && combatTraceCount.fetch_add(1u, std::memory_order_relaxed) < 128u) {
+                char line[384]{};
+                std::snprintf(line, sizeof(line),
+                    "EDGE PHASE3 COMBAT RECON: trigger=%s semantic='%s' edge=%s id=%u device=%u status=%u disabled=%s value=%.3f held=%.3f",
+                    button->idCode == 9 ? "L2" : "R2", userEvent,
+                    button->value > 0.0F ? "DOWN" : "UP", static_cast<unsigned>(button->idCode),
+                    static_cast<unsigned>(button->deviceID), static_cast<unsigned>(button->status),
+                    button->disabled ? "yes" : "no", static_cast<double>(button->value),
+                    static_cast<double>(button->heldDownSecs));
+                log(line);
+            }
+        }
+
         const bool bluetoothScannerSemanticDiagnostic =
             _monocleOpen &&
             button->deviceType ==
@@ -2340,9 +2780,9 @@ void sds::GameStateAdapter::observeSemanticButton(
             else if (std::strncmp(userEvent, "WeaponGroup", 11) == 0)
                 side = sds::ShipTriggerSide::Other;
             if (side != sds::ShipTriggerSide::None) {
-                sds::shipDualTriggerRouter().input(side,
-                    !button->disabled && button->value > 0.0F,
-                    std::chrono::steady_clock::now());
+                const bool down = !button->disabled && sds::ShipDualTriggerRouter::nativeDown(
+                    side, button->value, g_bluetoothPhysicalBridgeActive.load(std::memory_order_acquire));
+                sds::shipDualTriggerRouter().input(side, down, std::chrono::steady_clock::now());
             }
         }
 
@@ -2524,6 +2964,7 @@ namespace
     struct BluetoothPhysicalBridgeRuntime
     {
         std::array<BluetoothPhysicalButtonRuntime, 16> buttons{};
+        std::uint64_t specificPowerSerial{};
         bool touchpadClickHeld{ false };
         bool touchpadLeftClick{ false };
 
@@ -2644,12 +3085,12 @@ namespace
 void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
     const TouchState& state,
     float deltaSeconds,
-    void* gamepadDevice) noexcept
+    void* gamepadDevice,
+    bool allowSpecificPower, float gyroX, float gyroY, float gyroSteering, float gyroDrive) noexcept
 {
     try {
-        // Starfield native USB DualSense InputEvents consistently use
-        // deviceId 0x0D01 (3329). Preserve that physical controller
-        // identity for SAD-owned Bluetooth events as well.
+        // SAD's existing BT physical replay emits deviceID zero. Do not
+        // change this identity or the proven native input timing.
         constexpr std::uint32_t kBluetoothNativeDualSenseDeviceId = 0u;
 
         g_bluetoothPhysicalBridgeActive.store(
@@ -2682,7 +3123,7 @@ void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
                 true,
                 std::memory_order_acq_rel)) {
             log(
-                "Bluetooth gameplay input identity: deviceType=2 deviceId=3329/0x0D01 source=native-DualSense-USB-parity");
+                "Bluetooth gameplay input identity: deviceType=2 deviceId=0 source=SAD-physical-replay");
         }
 
         auto emitButton =
@@ -2839,6 +3280,8 @@ void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
                 (idCode == 0x8000 || idCode == 0x1000) &&
                 currentDown != previousDown;
             const bool published = dispatchNativeInputFrame(emission);
+            if (published && idCode==10 && currentDown && !previousDown && scopedR2Counter().open())
+                scopedR2Counter().submitted(false);
             if (xyTransition) {
                 char diagnostic[256]{};
                 std::snprintf(
@@ -2884,15 +3327,22 @@ void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
             0x0040,
             bluetoothDpadDown(state.dpad) ? 1.0F : 0.0F);
 
-        (void)emitButton(
-            2,
-            0x0080,
-            bluetoothDpadLeft(state.dpad) ? 1.0F : 0.0F);
-
-        (void)emitButton(
-            3,
-            0x0020,
-            bluetoothDpadRight(state.dpad) ? 1.0F : 0.0F);
+        // In SecurityMenu, the stick can reverse or a real button can take
+        // over in the middle of a tap. Release the old side first. Keep the
+        // existing left-first order in all other contexts.
+        const bool picking = securityMenuOpen();
+        auto emitPair = [&](std::size_t index, std::int32_t leftId, std::int32_t rightId,
+                            bool leftDown, bool rightDown) noexcept {
+            const auto& buttons = g_bluetoothPhysicalBridgeRuntime.buttons;
+            if (picking && leftDown && !rightDown && buttons[index + 1].down) {
+                return emitButton(index + 1, rightId, 0.0F) && emitButton(index, leftId, 1.0F);
+            }
+            const bool sentLeft = emitButton(index, leftId, leftDown ? 1.0F : 0.0F);
+            if (picking && !sentLeft && !leftDown && rightDown) return false;
+            const bool sentRight = emitButton(index + 1, rightId, rightDown ? 1.0F : 0.0F);
+            return sentLeft && sentRight;
+        };
+        (void)emitPair(2, 0x0080, 0x0020, bluetoothDpadLeft(state.dpad), bluetoothDpadRight(state.dpad));
 
         (void)emitButton(
             4,
@@ -2909,15 +3359,55 @@ void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
             0x0004,
             state.r3 ? 1.0F : 0.0F);
 
-        (void)emitButton(
-            7,
-            0x0400,
-            state.l1 ? 1.0F : 0.0F);
-
-        (void)emitButton(
-            8,
-            0x0800,
-            state.r1 ? 1.0F : 0.0F);
+        // Specific powers use only the actual shoulder producer, not the
+        // shadow state mirror or raw HID state. Arm before native enqueue so
+        // a partial publish can never fall back to the equipped power.
+        auto& powerMailbox=edgeNativeActionMailbox();
+        constexpr auto btPath=ConnectionType::Bluetooth;
+        const auto powerNow=std::chrono::steady_clock::now();
+        const auto powerInput=powerMailbox.controllerInput(btPath,powerNow);
+        DWORD powerPid=0;
+        if(const auto hwnd=::GetForegroundWindow()) ::GetWindowThreadProcessId(hwnd,&powerPid);
+        const bool powerPath=allowSpecificPower && !picking && powerPid==::GetCurrentProcessId() &&
+            edgePhase3RuntimeEnabled.load(std::memory_order_acquire) &&
+            edgePhase3TransportMask.load(std::memory_order_acquire)==2u && powerInput.fresh &&
+            powerMailbox.mixedSnapshotCurrent(powerInput.mixedGeneration);
+        auto& bridge=g_bluetoothPhysicalBridgeRuntime;
+        const bool previousL1=bridge.buttons[7].down;
+        const bool previousR1=bridge.buttons[8].down;
+        bool specificChord=false;
+        if(powerPath && powerInput.specificSerial && !state.l1 && !state.r1) {
+            // A new specific request cannot take over shoulders still held
+            // by a preceding physical/ordinary event or a partial publish.
+            if(bridge.specificPowerSerial==powerInput.specificSerial || (!previousL1 && !previousR1)) {
+                specificChord=powerMailbox.markSpecificPowerMerged(powerInput.specificSerial,powerInput.mixedGeneration,
+                    kBluetoothNativeDualSenseDeviceId,powerNow,btPath);
+            } else powerMailbox.cancelPowerTicket(btPath);
+        }
+        if(!powerPath) powerMailbox.cancelPowerTicket(btPath);
+        const bool l1=state.l1 || specificChord;
+        const bool r1=state.r1 || specificChord;
+        // Native release may be consumed immediately by another game job.
+        // Observe neutral intent before enqueue; only a previously published
+        // specific chord and genuine HID release can authorize selection.
+        if(!specificChord && powerInput.specificTicketPresent) {
+            powerMailbox.notePowerState(btPath,kBluetoothNativeDualSenseDeviceId,
+                (l1?0x0400u:0u)|(r1?0x0800u:0u));
+        }
+        const bool shouldersPublished = emitPair(7, 0x0400, 0x0800, l1, r1);
+        if(!shouldersPublished) {
+            powerMailbox.cancelPowerTicket(btPath);
+            bridge.specificPowerSerial=0;
+        } else bridge.specificPowerSerial=specificChord?powerInput.specificSerial:0;
+        if(specificChord && (!previousL1 || !previousR1)) {
+            log(shouldersPublished ?
+                "EDGE PHASE9 B15 BT POWER: mapped chord published deviceId=0" :
+                "EDGE PHASE9 B15 BT POWER: partial publish; ticket cancelled");
+        } else if(powerInput.specificTicketPresent && !l1 && !r1 && (previousL1 || previousR1)) {
+            log(shouldersPublished ?
+                "EDGE PHASE9 B15 BT POWER: neutral release published deviceId=0" :
+                "EDGE PHASE9 B15 BT POWER: release publish failed; ticket cancelled");
+        }
 
         (void)emitButton(
             9,
@@ -2983,25 +3473,25 @@ void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
         // Native physical trigger ids proven by the Starfield gamepad path.
         (void)emitButton(14, 9, leftTrigger);
 
-        // Scanner and land-vehicle contexts are sensitive to when R2 enters
-        // Starfield's gamepad pipeline. When the SAD Bluetooth shadow exists,
-        // slot2 dispatch owns R2 for those contexts. Keep the runtime mirror
-        // synchronized here so context exit cannot fabricate a stale edge.
-        const bool nativePollR2Context =
-            gamepadDevice != nullptr &&
-            (_monocleOpen ||
-             _landVehicleCorrelationArmed.load(
-                 std::memory_order_acquire));
-
+        // ScopeMenu uses the existing poll-stage trigger producer. L2 and
+        // ordinary hip fire keep their original runtime timing. The original
+        // scanner and rover mirror remains independent of scope calibration.
+        const bool legacyR2=_monocleOpen ||
+            _landVehicleCorrelationArmed.load(std::memory_order_acquire);
+        const auto lane=_btR2Route.select(false,gamepadDevice != nullptr,legacyR2,
+            scopedR2Counter().open(),rightTrigger>0.0001F);
+        const bool nativePollR2Context = lane==ScopedR2Lane::Native;
+        auto& mirror=g_bluetoothPhysicalBridgeRuntime.buttons[15];
         if (nativePollR2Context) {
-            constexpr float kTriggerActiveThreshold = 0.0001F;
-            auto& runtime =
-                g_bluetoothPhysicalBridgeRuntime.buttons[15];
-
-            runtime.down =
-                rightTrigger > kTriggerActiveThreshold;
-            runtime.heldSeconds = 0.0F;
-        } else {
+            // For a scope, only the native owner sends the up event. A
+            // runtime mirror with down=true would issue a second release.
+            mirror.down=legacyR2 && rightTrigger>0.0001F;
+            mirror.heldSeconds=0.0F;
+        } else if (lane==ScopedR2Lane::Release) {
+            _resetBtPollR2.store(true,std::memory_order_release);
+            mirror.down=true;
+            (void)emitButton(15,10,0.0F);
+        } else if (lane==ScopedR2Lane::Runtime) {
             (void)emitButton(15, 10, rightTrigger);
         }
 
@@ -3021,15 +3511,27 @@ void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
             reinterpret_cast<NativeThumbstickProducer>(
                 moduleBase + kNativeThumbstickProducerRva);
 
-        const auto left =
+        auto left =
             bluetoothStickValue(
                 state.leftX,
                 state.leftY);
+        // Both land axes share the existing Move event. Recheck raw input
+        // against the current BT snapshot so a newer stick movement wins.
+        const auto travel=mergeGyroLandStick(state.leftX,state.leftY,
+            {left.x,left.y},gyroSteering,gyroDrive);
+        left.x=travel.x;
+        left.y=travel.y;
 
-        const auto right =
+        auto right =
             bluetoothStickValue(
                 state.rightX,
                 state.rightY);
+        // Physical right stick always wins. Only substitute the already
+        // shaped gyro rate when the real stick is neutral.
+        if (right.x == 0.0F && right.y == 0.0F) {
+            right.x = gyroX;
+            right.y = gyroY;
+        }
 
         auto emitStick =
             [&](std::uint8_t idCode,
@@ -3303,6 +3805,48 @@ void sds::GameStateAdapter::dispatchBluetoothPhysicalInput(
     }
 }
 
+namespace {
+bool dispatchUsbGyroStick(std::uint32_t deviceId, std::uint8_t stickId,
+    float x, float y, std::uint8_t& previousDirection) noexcept
+{
+    // Identical native thumbstick producer ABI to the established BT replay.
+    // USB caller verifies the active native DualSense delegate + runtime.
+    if (!deviceId || !sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire))
+        return false;
+    try {
+        const auto base = g_starfieldModuleBase.load(std::memory_order_acquire);
+        std::uintptr_t manager = 0;
+        if (!base || !safeReadValue(base + kInputQueueSingletonRva, manager) || manager < 0x10000u)
+            return false;
+        using NativeThumbstickProducer = void (*)(void*, std::uint32_t,
+            std::uint8_t, float, float, std::uint8_t, std::uint8_t);
+        constexpr std::uintptr_t kNativeThumbstickProducerRva = 0x22DA530u;
+        const auto producer = reinterpret_cast<NativeThumbstickProducer>(base + kNativeThumbstickProducerRva);
+        const auto direction = bluetoothStickDirection(x, y);
+        producer(reinterpret_cast<void*>(manager), deviceId, stickId, x, y, previousDirection, direction);
+        previousDirection = direction;
+        return true;
+    } catch (...) { return false; }
+}
+
+} // namespace
+
+bool sds::GameStateAdapter::dispatchUsbGyroLook(std::uint32_t deviceId,
+    float x, float y, std::uint8_t& previousDirection) noexcept
+{
+    return dispatchUsbGyroStick(deviceId,12,x,y,previousDirection);
+}
+
+bool sds::GameStateAdapter::dispatchUsbGyroDrive(std::uint32_t deviceId,
+    float steering, float drive, std::uint8_t rawLeftX, std::uint8_t rawLeftY,
+    std::uint8_t& previousDirection) noexcept
+{
+    const auto physical=bluetoothStickValue(rawLeftX,rawLeftY);
+    const auto travel=mergeGyroLandStick(rawLeftX,rawLeftY,
+        {physical.x,physical.y},steering,drive);
+    return dispatchUsbGyroStick(deviceId,11,travel.x,travel.y,previousDirection);
+}
+
 void sds::GameStateAdapter::dispatchBluetoothScannerSticksAtNativePoll(
     const TouchState& state,
     float deltaSeconds,
@@ -3344,16 +3888,15 @@ void sds::GameStateAdapter::dispatchBluetoothScannerSticksAtNativePoll(
         const bool leftNativePollActive =
             scannerActive || galaxyMapActive;
 
-        // R2 needs native slot2 timing in BOTH scanner contexts:
-        //  - on-foot MonocleMenu (Cutter)
-        //  - land vehicles (vehicle weapons)
-        //
-        // REV-8 scanner stick timing remains vehicle+Monocle only.
-        const bool r2ContextActive =
-            _monocleOpen ||
-            vehicleActive;
+        // Match the runtime decision for scoped R2. Keep the native stick
+        // conditions below independent from the scope overlay.
+        const bool legacyR2=_monocleOpen || vehicleActive;
+        const bool scoped=scopedR2Counter().open();
+        const bool r2ContextActive = _btR2Route.select(true,gamepadDevice!=nullptr,
+            legacyR2,scoped,state.r2>2)==ScopedR2Lane::Native;
 
-        if (r2TransitionGamepad != gamepadDevice) {
+        if (_resetBtPollR2.exchange(false,std::memory_order_acq_rel) ||
+            r2TransitionGamepad != gamepadDevice) {
             r2TransitionGamepad = gamepadDevice;
             previousNativePollR2 = 0.0F;
             r2NativePollActive = false;
@@ -3395,8 +3938,8 @@ void sds::GameStateAdapter::dispatchBluetoothScannerSticksAtNativePoll(
         }
 
         // Starfield's native slot2 path uses the same transition helper for
-        // analog triggers. Feed R2 here only in Scanner/land-vehicle contexts
-        // and release native ownership cleanly when leaving those contexts.
+        // analog triggers. Scoped fire, scanner and vehicle input share
+        // this helper. No extra game calls, queued shots or digital pulses.
         if (gamepadDevice != nullptr) {
             using NativeGamepadButtonTransition =
                 void (*)(
@@ -3448,6 +3991,8 @@ void sds::GameStateAdapter::dispatchBluetoothScannerSticksAtNativePoll(
                         nativeDeltaSeconds,
                         previousNativePollR2,
                         currentR2);
+                    if (scoped && previousNativePollR2<=0.0001F && currentR2>0.0001F)
+                        scopedR2Counter().submitted(true);
                 }
 
                 previousNativePollR2 =
@@ -3457,7 +4002,7 @@ void sds::GameStateAdapter::dispatchBluetoothScannerSticksAtNativePoll(
                 if (!r2NativePollTimingLogged) {
                     log(
                         "Bluetooth R2 context timing: NATIVE-SLOT2-TIMING "
-                        "id=10 contexts=MonocleMenu,land-vehicle "
+                        "id=10 contexts=MonocleMenu,land-vehicle,ScopeMenu "
                         "runtimeReplay=suppressed");
                     r2NativePollTimingLogged = true;
                 }
@@ -3515,11 +4060,10 @@ void sds::GameStateAdapter::dispatchBluetoothScannerSticksAtNativePoll(
                 state.leftX,
                 state.leftY);
 
-        const auto right =
+        auto right =
             bluetoothStickValue(
                 state.rightX,
                 state.rightY);
-
         auto emitNativePollStick =
             [&](std::uint8_t idCode,
                 float x,
@@ -3653,11 +4197,14 @@ void sds::GameStateAdapter::dispatchBluetoothScannerSticksAtNativePoll(
 }
 void sds::GameStateAdapter::resetBluetoothPhysicalInput() noexcept
 {
+    edgeNativeActionMailbox().cancel(ConnectionType::Bluetooth);
     TouchState neutral{};
 
     // One neutral frame releases any physical buttons/triggers and recenters
     // both native ThumbstickEvent streams before local state is forgotten.
     dispatchBluetoothPhysicalInput(neutral, 0.0F);
+    _btR2Route.reset();
+    _resetBtPollR2.store(true,std::memory_order_release);
 
     g_bluetoothPhysicalBridgeRuntime =
         BluetoothPhysicalBridgeRuntime{};
@@ -3668,6 +4215,40 @@ void sds::GameStateAdapter::resetBluetoothPhysicalInput() noexcept
 }
 void sds::GameStateAdapter::pollNativeInputInjection() noexcept
 {
+    // Consume the latest call sample. Read object fields only via RPM;
+    // identify the spell only when the captured pointer is still equipped.
+    static std::atomic_uint64_t lastPowerSequence{0};
+    PowerCallSample sample{};
+    if (takePowerCallSample(sample) &&
+        sample.sequence>lastPowerSequence.load(std::memory_order_relaxed)) {
+        auto previous=lastPowerSequence.load(std::memory_order_relaxed);
+        if (sample.sequence>previous && lastPowerSequence.compare_exchange_strong(previous,sample.sequence,std::memory_order_relaxed) && sample.sequence<=128u) {
+            const auto base=g_starfieldModuleBase.load(std::memory_order_acquire);
+            std::uintptr_t player=0, equipped=0, casterVtable=0;
+            std::uint32_t playerForm=0, spellForm=0, casterState=0;
+            std::uint8_t playerType=0, spellType=0;
+            float cost=0.0F;
+            const bool playerOk=base && safeReadValue(base+sds::powerRecon::kPlayerGlobalRva,player) && player &&
+                safeReadValue(player+0x28,playerForm) && playerForm==0x14u &&
+                safeReadValue(player+0x2E,playerType) && playerType==0x4Bu &&
+                safeReadValue(player+0x338,equipped);
+            const bool spellOk=playerOk && sample.spell &&
+                safeReadValue(sample.spell+0x2E,spellType) && spellType==0x1Cu &&
+                safeReadValue(sample.spell+0x28,spellForm);
+            const bool casterOk=sample.caster && safeReadValue(sample.caster,casterVtable) &&
+                casterVtable==base+0x4CA2C98u && safeReadValue(sample.caster+0x130,casterState) &&
+                safeReadValue(sample.caster+0x138,cost);
+            char trace[640]{};
+            std::snprintf(trace,sizeof(trace),
+                "EDGE PHASE9 B9 POWER CALL RECON: seq=%llu missed=%llu caster=0x%llX spell=0x%llX arg3=0x%llX arg4lo=0x%02X playerVerified=%s equippedMatch=%s spellVerified=%s spellForm=0x%08X casterVerified=%s casterStatePostSample=%u costPostSample=%.3f",
+                static_cast<unsigned long long>(sample.sequence),static_cast<unsigned long long>(sample.sequence-previous-1),
+                static_cast<unsigned long long>(sample.caster),static_cast<unsigned long long>(sample.spell),
+                static_cast<unsigned long long>(sample.arg3),static_cast<unsigned>(sample.arg4&0xFFu),
+                playerOk?"yes":"no",playerOk && equipped==sample.spell?"yes":"no",spellOk?"yes":"no",spellOk?spellForm:0u,
+                casterOk?"yes":"no",casterOk?casterState:0u,casterOk?static_cast<double>(cost):0.0);
+            log(trace);
+        }
+    }
     const auto now = std::chrono::steady_clock::now();
 
     if (_pendingPhotoMode) {
@@ -3887,6 +4468,9 @@ bool sds::GameStateAdapter::dispatchNativeInputFrame(
             static_cast<std::uint64_t>(
                 packedDebounceBase);
 
+        const bool edgeCombatSemantic = isEdgeCombatSemantic(emission);
+        packedDebounce = edgeCombatDebounceIdentity(packedDebounce, emission);
+
         const bool bluetoothPhysicalGamepadEvent =
             emission.deviceType == 2 &&
             emission.userEvent.empty();
@@ -3936,10 +4520,40 @@ bool sds::GameStateAdapter::dispatchNativeInputFrame(
         const auto eventAddress = reservedEventAddress;
         reservedEventAddress = 0;
 
+        if (sds::kEdgePhase4ControllerTest && bluetoothPhysicalGamepadEvent &&
+            emission.deviceId != 0 && sds::edgeControllerIndex(static_cast<std::uint32_t>(emission.idCode)) &&
+            (emission.edge == NativeInputEdge::Release || emission.heldDownSecs == 0.0F)) {
+            char trace[256]{};
+            std::snprintf(trace,sizeof(trace),
+                "EDGE PHASE4 B1 PRE: USB button=%s id=0x%04X deviceId=%u timeCode=%u value=%.3f held=%.3f",
+                sds::edgeControllerName(static_cast<std::uint32_t>(emission.idCode)),
+                static_cast<unsigned>(emission.idCode),static_cast<unsigned>(emission.deviceId),
+                assignedTimeCode,static_cast<double>(emission.value),static_cast<double>(emission.heldDownSecs));
+            log(trace);
+        }
+
+        if (edgeCombatSemantic &&
+            (emission.edge == NativeInputEdge::Release || emission.heldDownSecs == 0.0F ||
+             (emission.idCode == 9 && emission.deviceId == 1281u && emission.heldDownSecs <= 0.150F))) {
+            char trace[384]{};
+            std::snprintf(trace, sizeof(trace),
+                "EDGE PHASE3 B7 PRE: semantic='%.*s' id=%d deviceId=%u status=%u packed=0x%016llX timeCode=%u value=%.3f held=%.3f previous=%.3f",
+                static_cast<int>(emission.userEvent.size()), emission.userEvent.data(),
+                emission.idCode, static_cast<unsigned>(emission.deviceId),
+                static_cast<unsigned>(emission.status),
+                static_cast<unsigned long long>(packedDebounce),
+                assignedTimeCode, static_cast<double>(emission.value),
+                static_cast<double>(emission.heldDownSecs),
+                static_cast<double>(emission.previousHeldDownSecs));
+            log(trace);
+        }
+
         // Physical Bluetooth bridge events intentionally enter Starfield with
         // an empty semantic string. Starfield resolves the physical idCode
         // downstream. Do not flood the log for held physical controls.
-        if (emission.userEvent.empty()) {
+        if (emission.userEvent.empty() ||
+            ((emission.userEvent == "SecondaryAttack" || emission.userEvent == "PrimaryAttack") &&
+             emission.edge == NativeInputEdge::Press && emission.heldDownSecs > 0.0F)) {
             return true;
         }
 
@@ -4766,6 +5380,10 @@ std::optional<sds::ShipLandingReconStateObservation> sds::GameStateAdapter::poll
     state.landed = ship->IsSpaceshipLanded();
     state.docked = ship->IsSpaceshipDocked();
     const auto observedWhen = std::chrono::steady_clock::now();
+    // Precision touchdown must retire weapon eligibility before the cinematic
+    // stop event, not wait for the next 50ms physical-seat poll.
+    publishShipTriggerSeatState((state.landed || state.docked) ?
+        ShipTriggerSeatState::SeatedStationary : ShipTriggerSeatState::SeatedFlight, observedWhen);
 
     char message[288]{};
     std::snprintf(
@@ -5167,6 +5785,32 @@ bool sds::GameStateAdapter::armLandVehicleVerticalBoost() noexcept
     return armed;
 }
 
+void sds::GameStateAdapter::publishShipTriggerSeatState(
+    ShipTriggerSeatState state, std::chrono::steady_clock::time_point when)
+{
+    std::scoped_lock guard(_shipTriggerSeatMutex);
+    if (_mainMenuOpen.load(std::memory_order_acquire) || when < _lastShipTriggerSeatObservedAt) return;
+    _lastShipTriggerSeatObservedAt = when;
+    if (_lastShipTriggerSeatState == state) return;
+    GameEvent event{};
+    event.type = GameEventType::ShipTriggerSeatStateChanged;
+    event.value = static_cast<float>(state);
+    event.when = when;
+    const char* diagnostic = state == ShipTriggerSeatState::SeatedFlight ?
+        "TRIGGER STABILITY H2: seat=flight ship-weapons=eligible" :
+        state == ShipTriggerSeatState::SeatedStationary ?
+        "TRIGGER STABILITY H2: seat=landed-or-docked ship-weapons=blocked" :
+        "TRIGGER STABILITY H2: seat=unseated";
+    if (emit(event, diagnostic)) _lastShipTriggerSeatState = state;
+}
+
+void sds::GameStateAdapter::resetShipTriggerSeatObservation(std::chrono::steady_clock::time_point when)
+{
+    std::scoped_lock guard(_shipTriggerSeatMutex);
+    _lastShipTriggerSeatState.reset();
+    _lastShipTriggerSeatObservedAt = (std::max)(_lastShipTriggerSeatObservedAt, when);
+}
+
 void sds::GameStateAdapter::pollShipLightbarSeatAuthority()
 {
     if (_mainMenuOpen.load(std::memory_order_acquire)) {
@@ -5203,6 +5847,12 @@ void sds::GameStateAdapter::pollShipLightbarSeatAuthority()
         seatActive =
             ship->GetSpaceshipPilot() == player;
     }
+
+    // Independent trigger authority: sample landed/docked even when the
+    // seat identity has not changed and SpaceshipHudMenu is closed.
+    publishShipTriggerSeatState(!seatActive ? ShipTriggerSeatState::Unseated :
+        (ship->IsSpaceshipLanded() || ship->IsSpaceshipDocked()) ?
+            ShipTriggerSeatState::SeatedStationary : ShipTriggerSeatState::SeatedFlight, now);
 
     // Establish an on-foot startup baseline silently. A real first seat
     // acquisition still emits the normalized ENTER event.
@@ -6272,12 +6922,40 @@ RE::BSEventNotifyControl sds::GameStateAdapter::ProcessEvent(
     normalized.when = std::chrono::steady_clock::now();
     const char* name = event.menuName.c_str();
 
+    // ScopeMenu spans both short FaderMenu transitions. Do not reset
+    // while zooming. A load/main menu can tear it down without a close.
+    if (name) {
+        const bool scope=std::strcmp(name,"ScopeMenu")==0;
+        const bool teardown=event.opening && (std::strcmp(name,"LoadingMenu")==0 ||
+            std::strcmp(name,"MainMenu")==0);
+        // Track the menu independently of transport. A controller can
+        // reconnect or change transport without another menu-open event.
+        if (teardown || std::strcmp(name, "SecurityMenu") == 0)
+            _securityMenuOpen.store(!teardown && event.opening, std::memory_order_release);
+        if (scope || teardown) {
+            const bool opening=scope && event.opening;
+            ScopedR2Totals totals{};
+            if (scopedR2Counter().setScope(opening,&totals)) {
+                if (opening) {
+                    log("SAD PHASE14 B1 SCOPE OPEN: HID threshold=32 release=8");
+                } else {
+                    char line[240]{};
+                    std::snprintf(line,sizeof(line),
+                        "SAD PHASE14 B1 SCOPE END: reason=%s btPulls=%u usbPulls=%u btPollStarts=%u btRuntimeStarts=%u weaponFire=%u",
+                        name,totals.bt,totals.usb,totals.poll,totals.fallback,totals.markers);
+                    log(line);
+                }
+            }
+        }
+    }
+
     if (name && std::strcmp(name, "MainMenu") == 0) {
         const bool wasOpen = _mainMenuOpen.exchange(
             event.opening,
             std::memory_order_acq_rel);
 
         if (event.opening && !wasOpen) {
+            resetShipTriggerSeatObservation(normalized.when);
             _shipPropulsionProbe.reset();
             _nextShipPropulsionPoll = {};
             _nextLandVehicleReconPoll = {};
@@ -6394,6 +7072,10 @@ RE::BSEventNotifyControl sds::GameStateAdapter::ProcessEvent(
         break;
     case ShipPilotTransition::None:
         break;
+    }
+    // Republish even if the physical seat is unchanged after the menu event.
+    if (shipTransition != ShipPilotTransition::None) {
+        resetShipTriggerSeatObservation(normalized.when);
     }
 
     return RE::BSEventNotifyControl::kContinue;

@@ -1,134 +1,235 @@
 # Starfield Advanced DualSense (SAD)
 
-[![Version](https://img.shields.io/badge/version-0.9.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](#requirements)
 [![Controller](https://img.shields.io/badge/controller-DualSense-003087)](#requirements)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-00599C)](xmake.lua)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
-**Starfield Advanced DualSense (SAD)** adds deep PlayStation DualSense support to **Starfield on PC** with one goal: **make the controller feel like Starfield shipped with native DualSense support.**
+Starfield Advanced DualSense is an SFSE plugin for **Starfield on Windows**. It connects directly to a DualSense or DualSense Edge over USB or Bluetooth. Feel the trigger resistance change when you switch weapons, hear a passing pilot through the controller speaker, and use the controller's motion sensors to line up a shot.
 
-SAD is not a generic rumble wrapper or an Xbox-controller emulation layer. It uses Starfield's own gameplay state, input, audio, and Wwise events to drive adaptive triggers, haptics, controller-speaker audio, touchpad/lightbar behavior, and reconnect handling in ways that are tied to what is actually happening in the game.
+**New in v1.0.0** · [Gyro aiming and vehicle controls](#gyro) · [Four programmable Edge buttons](#dualsense-edge) · [24 Starborn powers](#starborn-powers) · [Independent speaker levels](#controller-speaker) · [Automatic input switching](#switching-between-controller-and-keyboard)
 
-> **Native-first design:** connect a DualSense over USB or Bluetooth and use it directly. SAD does **not** require DSX, DualSenseX, reWASD, an Xbox-controller wrapper, or another virtual-controller layer.
+[Installation](#installation) · [Upgrading](#upgrading-from-v090) · [Touchpad](#touchpad-controls) · [Custom weapons](#custom-weapons) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
 
----
+## Requirements
 
-## Features
+- Starfield on Windows x64, a Sony DualSense or DualSense Edge, and a USB data cable or Bluetooth connection.
+- [Starfield Script Extender (SFSE)](https://www.nexusmods.com/starfield/mods/106) and [Address Library for SFSE Plugins](https://www.nexusmods.com/starfield/mods/3256) compatible with your game.
+- Optional [SFSE Menu Framework](https://www.nexusmods.com/starfield/mods/18201) for in-game settings. You can also configure SAD entirely in [StarfieldDualSense.toml](config/StarfieldDualSense.toml).
 
-| Feature | What SAD adds |
-| --- | --- |
-| **Native USB + Bluetooth** | Direct DualSense and DualSense Edge support over USB and Bluetooth without requiring DSX, DualSenseX, reWASD, an Xbox wrapper, or another virtual controller. |
-| **Adaptive Triggers** | Gameplay-aware trigger resistance and weapon-specific effects, including on-foot weapons, ships, and supported land vehicles. |
-| **Advanced Haptics** | Tactile feedback for weapons, damage, movement/gameplay events, ships, supported land vehicles, Digipicks, boostpack use, launch/landing events, and more. USB uses the DualSense audio-haptics path; Bluetooth uses SAD's native Bluetooth vibration path for supported feedback. |
-| **Weapon Haptics Controls** | A master weapon-vibration switch plus per-family enable and `0.0-3.0` strength controls for 13 on-foot weapon groups, applied live to USB and Bluetooth haptics. |
-| **Custom / Modded Weapons** | Map a modded weapon EditorID to an existing R2/haptics profile, independent L2 profile, reload haptics and separate controller-speaker firing/handling profiles using repeatable `[[CustomWeapons]]` blocks. |
-| **DualSense Edge** | Standard SAD DualSense features are supported on Edge hardware, including USB output-report sizing and native-output ownership arbitration for the Edge's larger HID report. Rear paddles and Fn controls are not separately mapped. |
-| **Music Haptics** | Optional score-driven tactile feedback mixed underneath gameplay haptics so combat and other gameplay effects keep priority. |
-| **Controller Speaker** | Real Starfield audio through the DualSense speaker over USB or Bluetooth, including supported communications, UI/scanner sounds, weapons, Digipicks, crafting/research, and boostpack audio. |
-| **Dataslate / Comms Voice** | Supported spoken dataslates and communications can use `Both` or `ControllerOnly` output while preserving Starfield's native STOP/PLAY and continuation behavior. |
-| **Digipick Feedback** | Real Digipick sounds through the controller speaker plus tactile feedback for rotation, shape selection, successful insertion, and puzzle completion. |
-| **Crafting / Research Audio** | Supported crafting, cooking, medical, industrial, weapon/armor, and research-station sounds through the controller speaker. |
-| **Boostpack Feedback** | Dedicated boostpack haptics and real boostpack audio through the controller speaker. |
-| **Land Vehicle Speaker Audio** | Real Starfield engine and boost/thrust audio through the DualSense controller speaker on supported land vehicles, plus mounted-weapon sounds where available. |
-| **Fast Speaker Startup** | Priority menu/UI/boostpack/land-vehicle audio is prepared early, followed by the original full 495-variant weapon resolver; the completed cache is reused after loading. |
-| **On-Foot Landing Feedback** | Player-verified landing impacts derived from Starfield Wwise events, including recent boostpack-assisted landings. |
-| **Touchpad** | Individually configurable swipes, right touchpad press, and Create button, including Disabled/Photo Mode and a reset-to-defaults button; the global `Touchpad` master switch remains. |
-| **Dynamic Lightbar** | Player-health colors, a Main Menu white-to-blue breathing effect, and ship takeoff/landing/touchdown lighting. |
-| **Battery Indicator** | The five DualSense player-indicator LEDs act as a battery gauge on both USB and Bluetooth. |
-| **Reconnect Repair** | Repairs Starfield's reconnect timing and preserves DualSense identity/input across USB <-> Bluetooth handoffs, including the late USB HID ownership refresh needed for stable SAD lightbar/player-LED control. |
-| **ReconnectFixOnly Mode** | Runs only the passive reconnect repair if you want Starfield's native DualSense handling without the rest of SAD's feedback stack. |
+**Game version** · This release was tested on the Steam version of Starfield **1.16.244.0**. The v1.0.0 plugin enables Edge mappings and gyro controls only on that runtime. Standard DualSense controllers support gyro. The four extra buttons require a DualSense Edge.
 
-Where controller-speaker audio is supported, SAD prefers **real Starfield audio** rather than invented replacement beeps. The same evidence-first approach is used throughout the project: feedback is tied to proven game state or native events instead of guessed timers whenever possible.
+## Installation
 
-## Adaptive Triggers
+1. Install SFSE and Address Library. Install SAD using Mod Organizer 2, Vortex, or the manual paths below. With a mod manager, the `SFSE` folder goes at the mod root.
+2. In Steam, open **Starfield → Properties → Controller** and select **Disable Steam Input**. Close utilities that hide the physical controller or convert it to an Xbox controller. SAD works directly without DSX, DualSenseX or reWASD.
+3. Connect by USB or pair the controller in Windows. Launch Starfield through SFSE. On Bluetooth, allow the plugin to initialize at the main menu.
+4. Set **Starfield → Settings → Accessibility → Adaptive Triggers** to **Off**. Leave **SAD → Triggers → Adaptive Triggers** on for SAD's effects.
 
-Version 0.9.0 expands the left trigger (L2) independently of the existing right trigger (R2) weapon effects.
+```text
+Starfield\Data\SFSE\Plugins\StarfieldDualSense.dll
+Starfield\Data\SFSE\Plugins\StarfieldDualSense.toml
+```
 
-- **On foot:** weapon-specific initial snap and resistance, with smooth resistance for melee/unarmed combat and the Cutter. The Microgun uses a stronger snap profile. Supported reload events temporarily neutralize L2 until the reload animation exits; the first confirmed reload handling sound can be used when the native start marker is absent.
-- **Land vehicles:** persistent L2 resistance is ready before aiming on supported vehicles. Mounted-weapon R2 recoil also works while aiming, including the supported REV-8 and Deimog firing events.
-- **Ships:** both cockpit triggers have baseline resistance, with separate weapon feedback and pulse lifetimes for the two trigger-bound weapon groups. SAD learns weapon-event associations from isolated shots and avoids guessing when an unknown event occurs while both triggers are held.
+![Starfield Accessibility menu with Adaptive Triggers turned off](accessibility_settings.png)
 
-`AdaptiveTriggers` and `TriggerStrength` remain the global adaptive-trigger controls. The custom-weapon L2 override is documented below. Native reload markers or compatible catalogued reload sounds are required for reliable reload suppression; unsupported weapons or modified animations may not provide them. The Wwise fallback begins at the first recognized handling sound, not necessarily the first animation frame.
+For in-game controls, open **SFSE Menu Framework → Starfield Advanced DualSense → Settings**. The separate [SFSE Menu Framework compatibility patch](https://github.com/VexenDeimos/SFSE-Menu-Framework-DualSense-Compatibility) supports native DualSense navigation and the default double-press **Options** shortcut. Keep the original framework installed, enable its controller input, and set `PlayStationIcons=1` in `SFSEMenuFramework.ini` for PlayStation prompts.
 
-## Ship Engine Haptics
+## Upgrading from v0.9.0
 
-The optional `ShipEngineHapticsMode` setting controls **ship engine/propulsion vibration only**.
-It is available live under **Haptics** in the SFSE Menu Framework and in `StarfieldDualSense.toml`.
+Back up the **active** `StarfieldDualSense.toml` before updating. With MO2, check which mod supplies the file. Keep your existing TOML to preserve personal settings and `[[CustomWeapons]]` entries, or start with the v1.0.0 file and copy your custom entries to the end.
+
+- **Edge users** · If your old file has no Edge keys, the extra buttons start unassigned. To use the four included shortcuts, choose **Edge → Restore SAD Defaults → Confirm Restore SAD Defaults**. This replaces all four Edge assignments and leaves other settings alone. Without the framework, copy the five Edge lines shown [below](#dualsense-edge).
+- **Gyro** · Aiming with physical L2 is enabled by default. Turn off **Gyro → Enable Gyro** if you prefer stick-only aiming. Ship and land vehicle motion controls start off.
+- **Voice and volume** · If the new keys are missing, SAD starts radio at your previous shared voice setting and custom weapons at your previous weapon volume. You can now adjust them separately.
+- **Manual configuration** · Place global keys above the first `[[CustomWeapons]]` block. Edit an existing key in place. Duplicate or invalid Edge entries can disable an assignment.
+
+## Gyro
+
+Hold the controller comfortably with the face buttons up. With the supplied configuration, hold **L2** and turn the controller left or right to aim horizontally. Tilt the front edge up or down to adjust elevation. Use the right stick for a broad turn, then ease off the stick and use motion for the last few degrees. This also works at full scope zoom.
+
+### On-foot controls
+
+| Setting | Shipped value | How to tune it |
+| --- | --- | --- |
+| Enable Gyro | On | Master switch for on-foot, ship, rover and Edge gyro controls. |
+| Activation Mode | While Aiming (L2) | Hold physical L2, choose **Always On** for continuous on-foot aiming, or **Weapon Drawn** for hip fire and aiming with a ranged or melee weapon in hand. |
+| Horizontal Sensitivity | 1.0 | Raise it to turn farther left or right with the same motion. |
+| Vertical Sensitivity | 1.0 | Adjust pitch without changing the horizontal response. |
+| Maximum Speed | 1.0 | Allow full look-stick travel. Lower it for a slower top speed. |
+| Deadzone | 65 | Raise it if the view drifts at rest. Lower it to pick up smaller movements. |
+| Smoothing (ms) | 18 | Raise it to reduce jitter. Lower it for quicker response. Zero turns smoothing off. |
+| Invert Horizontal | Off | Reverse left and right. |
+| Invert Vertical | Off | Reverse up and down. |
+| Aiming Space | Controller-relative | Use the controller's own axes. **Gravity-relative** keeps horizontal aiming aligned with the world when you angle the controller. |
+
+Manual values for `GyroActivationMode` are `"Aim"`, `"Always"` and `"WeaponDrawn"`. For `GyroAimingSpace`, use `"Controller"` or `"Gravity"`. **Reset Gyro to SAD Defaults** restores all three gyro profiles and preserves Edge assignments.
+
+### Ships and land vehicles
+
+Keep **Enable Gyro** on and enable the profile you want. Each works independently of the on-foot activation mode.
+
+- **Ship Gyro** controls pitch and yaw in flight. Horizontal and vertical sensitivity both start at 2.0. Adjust the ship's maximum speed, deadzone, smoothing and axis inversion separately from on-foot aiming.
+- **Land Vehicle Gyro** steers the REV-8. Hold the controller upright like a steering wheel, with the buttons facing you and both grips level. Center the left stick and hold still for half a second, then turn to steer. The right stick still controls the camera.
+- **Land Tilt Drive** starts on within the land profile. Tilt the top edge **away from you** to drive forward, return to neutral to coast, and tilt **toward you** to reverse. Turn off Land Tilt Drive to keep motion steering and use the stick for forward and reverse.
+- **Left stick override** · Moving the left stick takes priority on that axis. Release it and tilt back through neutral to resume motion input. For a steep grip, select **Recenter Land Tilt**, return to the rover and hold still with the stick centered for half a second.
+
+A smaller **Land Full Turn Angle** or **Land Full Drive Angle** reaches full input with less tilt. Increase the corresponding deadzone if the rover turns or creeps at rest.
+
+## DualSense Edge
+
+In **Edge**, check **Enable Edge Button Mapping**, choose an **Edit button**, then set each target's category and action. Select **Apply and Save All** to activate the assignments. **Discard All Edits** returns to the saved bindings. **Clear All Assignments** asks for confirmation and disables mapping.
+
+| Button | Included action | TOML value |
+| --- | --- | --- |
+| Left Fn | Open Inventory | `Native.Inventory` |
+| Right Fn | Open Map | `Native.Map` |
+| Left Back | Cross | `Controller.Cross` |
+| Right Back | Square | `Controller.Square` |
 
 ```toml
-ShipEngineHapticsMode = "Continuous"
+EdgeMappingsEnabled = true
+EdgeLeftFn = "Native.Inventory"
+EdgeRightFn = "Native.Map"
+EdgeLeftBack = "Controller.Cross"
+EdgeRightBack = "Controller.Square"
 ```
 
-| Value | What it does |
+Each button accepts up to three distinct simultaneous targets. Combine controller, keyboard and mouse inputs with up to **one** action from **Native Starfield**, **Powers** or **Gyro**. For example, `Controller.L1+Controller.R1` presses both shoulders together. Use only one D-pad direction per binding. Alt and Windows keys are reserved. Choose **None** to leave a button unassigned.
+
+### Starborn powers
+
+> **Equip a Starborn power in Starfield's Powers menu first.** The assigned power must also be learned. You can keep a different power equipped.
+
+For example, equip **Personal Atmosphere** and assign **Void Form** to Right Back under **Powers**. Apply the change. Press and release Right Back to cast Void Form. **L1 + R1** still casts Personal Atmosphere.
+
+| Assignment | Result |
 | --- | --- |
-| `"Continuous"` | Original SAD behavior; ongoing engine rumble during normal flight and boost. **Default for existing users.** |
-| `"AcceleratingOnly"` | Engine vibration only during confirmed speed increases under thrust, plus real boost. Steady cruising becomes quiet. |
-| `"BoostOnly"` | Engine vibration only during confirmed ship boosting. |
-| `"Off"` | Disables continuous ship engine/boost rumble. |
+| `Native.Powers` | Opens the Powers menu. |
+| `Native.UsePower` | Activates whichever power you currently have equipped. |
+| `Power.VoidForm` | Casts this specific power without changing your equipped selection. Choose from all 24 base-game powers. |
 
-These modes do not disable ship weapons, separate launch/landing haptics,
-touchdown impacts, adaptive triggers, controller-speaker audio or land vehicles.
-Live changes take effect without re-equipping or restarting.
+Individual powers use the learned rank and normal energy cost. Insufficient energy gives the game's warning sound and blinking meter. Holding a button does not repeat the cast. When mapped power presses overlap, the first takes priority. Release the buttons before making another request. In the Data Menu, a mapped power can restore PlayStation prompts without casting.
 
-## Weapon Haptics Controls
+<details>
+<summary>All 24 power names for manual TOML assignments</summary>
 
-SAD lets weapon vibration be tuned separately from the rest of the gameplay-haptic system.
+Use the exact capitalization shown. For example, set `EdgeRightBack = "Power.GravityDash"` in place of the existing Right Back line.
 
-The master setting:
-
-```text
-WeaponHaptics = true
-```
-
-controls **on-foot weapon vibration only**. Turning it off does not disable adaptive triggers, controller-speaker weapon audio, damage feedback, boostpack feedback, ship/vehicle feedback, or Digipick haptics.
-
-Each weapon family has its own enable switch and `0.0-3.0` strength multiplier. For example:
-
-```text
-WeaponHapticsBallisticHandguns = true
-WeaponHapticsBallisticHandgunsStrength = 1.0
-
-WeaponHapticsSustainedEnergy = true
-WeaponHapticsSustainedEnergyStrength = 1.0
-```
-
-`1.0` preserves SAD's authored tuning, values below `1.0` reduce that family, and values above `1.0` strengthen it. The family multiplier applies to both USB and Bluetooth weapon haptics and is combined with the normal global haptic settings.
-
-The available groups are **Ballistic Handguns, Rapid Ballistics, Ballistic Rifles, Precision Ballistics, Shotguns, Heavy Ballistics, Launchers, Magnetic, Laser, Particle, Sustained Energy, EM, and Melee**. The **Cutter** and **Arc Welder** are in **Sustained Energy**.
-
-## Touchpad Controls
-
-When `Touchpad = true`, SAD adds native DualSense touchpad shortcuts:
-
-| Gesture | Action |
+| A–L | M–V |
 | --- | --- |
-| **Swipe Up** | Open Inventory |
-| **Swipe Down** | Open Missions |
-| **Swipe Left** | Open Powers |
-| **Swipe Right** | Open Skills |
-| **Press the right side of the touchpad** | Open Map |
-| **Press Create** | Open Photo Mode |
+| `Power.AlienReanimation` | `Power.MoonForm` |
+| `Power.AntiGravityField` | `Power.ParallelSelf` |
+| `Power.CreateVacuum` | `Power.ParticleBeam` |
+| `Power.CreatorsPeace` | `Power.PersonalAtmosphere` |
+| `Power.Earthbound` | `Power.PhasedTime` |
+| `Power.ElementalPull` | `Power.Precognition` |
+| `Power.EternalHarvest` | `Power.ReactiveShield` |
+| `Power.GravityDash` | `Power.SenseStarStuff` |
+| `Power.GravityWave` | `Power.SolarFlare` |
+| `Power.GravityWell` | `Power.SunlessSpace` |
+| `Power.InnerDemon` | `Power.Supernova` |
+| `Power.LifeForced` | `Power.VoidForm` |
 
-The **left side of the touchpad click remains native to Starfield** and keeps its normal POV behavior.
+</details>
 
-All six SAD shortcuts (the four swipes, right touchpad press, and Create) can be set independently using the **SFSE Menu Framework** or the TOML fields `SwipeUpAction`, `SwipeDownAction`, `SwipeLeftAction`, `SwipeRightAction`, `RightTouchpadPressAction`, and `CreateButtonAction`.
+### Gyro shortcuts
 
-Available actions are **Disabled, Inventory, Missions, Data Menu, Skills, Map, Powers, Photo Mode, and Toggle POV**. All six also support `Disabled`. The in-game **Reset Touchpad Bindings to SAD Defaults** button restores their assignments without changing other settings.
+- **Gyro Toggle** (`Gyro.Toggle`) lets you aim continuously in **While Aiming**. Tap again to return to L2-only aiming. Holding L2 still activates gyro in that mode. In **Always On**, **Weapon Drawn** and enabled vehicle profiles, Toggle pauses or resumes gyro.
+- **Gyro Hold** (`Gyro.Hold`) enables gyro while held, including during a temporary pause. Release it to return to the selected mode. Both shortcuts respect **Enable Gyro**.
 
-Setting `Touchpad = false` disables all six SAD shortcuts without erasing their individual choices. Re-enabling it restores those choices. Turning off Create within SAD does **not** make Create bindable through Starfield's native control settings.
+If you open a menu, switch windows or reconnect, release held controls and press again when you return to gameplay.
 
-If **Powers have not been unlocked yet**, swiping left uses Starfield's native `QuickPowers` action and falls back to the **Data Menu** — the main character menu — instead of opening the Powers screen.
+## Switching between controller and keyboard
 
-These shortcuts use Starfield's native input actions rather than simulating keyboard presses.
+Three independent settings start **on**. A physical keyboard key or mouse action temporarily silences the enabled feedback or releases trigger resistance. A controller button or deliberate stick movement restores it when Starfield has focus. A keyboard shortcut assigned to an Edge button counts as controller input.
 
----
+| Tab | Setting | TOML key |
+| --- | --- | --- |
+| Speaker | Auto Mute on KB/M | `SpeakerAutoMuteKeyboardMouse` |
+| Haptics | Auto Mute on KB/M | `HapticsAutoMuteKeyboardMouse` |
+| Triggers | Auto Disable on KB/M | `TriggersAutoDisableKeyboardMouse` |
 
-## Custom / Modded Weapon Profiles
+## Controller speaker
 
-SAD v0.9.0 supports mapping additional weapon EditorIDs to existing SAD profiles. You can choose **R2 and weapon haptics**, an independent **L2 trigger profile**, **controller-speaker firing audio**, **controller-speaker handling audio**, and **reload haptics**.
+Use **Slate Output** for recorded slates and **Radio / Comms Output** for supported calls, scans and hails. You can also hear passing ship chatter while piloting in space. You can listen to slates on your headset while keeping radio calls on the controller.
 
-Open `Data\SFSE\Plugins\StarfieldDualSense.toml` and add a separate array-of-tables entry for each weapon:
+| Output | Where you hear the voice |
+| --- | --- |
+| Normal Speakers | Starfield's usual audio device, including headphones. Other controller effects stay available. |
+| Controller Only | The controller speaker for supported playback. The supplied TOML selects this for both voice categories. |
+| Both | The normal game output and the controller speaker. |
+
+With automatic muting enabled, switching inputs during **Controller Only** lets the current voice clip finish on its original device. The next clip follows the active input. With **Both**, keyboard or mouse input mutes the controller copy immediately. Turning **Controller Speaker** off silences the controller and sends new voice lines to the game's audio device. Your two output choices are preserved.
+
+**Speaker Volume** is the master level. Each of the eleven category sliders scales only the controller's copy. At zero, **Controller Only** is silent. To hear that voice through the game, choose **Normal Speakers**.
+
+| Category | TOML volume key | Shipped level |
+| --- | --- | ---: |
+| Slates | `SpeakerSlateVolume` | 1.0 |
+| Radio / Comms | `SpeakerRadioVolume` | 1.0 |
+| Ship Effects | `SpeakerShipSystemsVolume` | 1.0 |
+| Scanner | `SpeakerScannerUIVolume` | 1.0 |
+| Menu | `SpeakerMenuSoundsVolume` | 1.0 |
+| Weapons | `SpeakerWeaponsVolume` | 1.0 |
+| Custom weapons | `SpeakerCustomWeaponsVolume` | 1.0 |
+| Digipick | `SpeakerDigipickVolume` | 1.0 |
+| Crafting | `SpeakerCraftingVolume` | 1.0 |
+| Land vehicles | `SpeakerLandVehicleVolume` | 0.7 |
+| Boostpack | `SpeakerBoostpackVolume` | 1.0 |
+
+- **Ship Effects** controls supported player ship weapon sounds, including the Horizon cannon and lasers. Turning it off leaves radio calls and passing chatter available.
+- **Weapon Speaker Audio** enables both standard and custom weapon playback. To hear only mapped weapons, leave that switch and **Custom Weapon Speaker Audio** on, set **Weapon Speaker Volume** to zero and raise **Custom Weapon Volume**. Re-equip the weapon after changing its mapping or toggle.
+- **Voice Language** follows the game on Auto. English, French, German, Spanish and Japanese are supported. Auto falls back to English when the game language cannot be resolved. A manual override needs the corresponding game voice archives.
+- **Manual voice settings** use `SpeakerComms = false` for slates on normal speakers. For controller playback set it to `true` and choose `SpeakerOutputMode = "ControllerOnly"` or `"Both"`. The separate `RadioOutput` accepts `"NormalSpeakers"`, `"ControllerOnly"` and `"Both"`.
+
+SAD reads sounds from installed game content. USB speaker volume also depends on the DualSense audio device level in Windows. It prepares menu sounds first, followed by other interface, boostpack, vehicle and weapon sounds. If the optional Deimog Creation is installed, supported engine, boost and rocket sounds use its own assets.
+
+## Adaptive triggers and haptics
+
+USB uses the DualSense four-channel audio path for detailed haptics. Bluetooth uses wireless vibration for supported events. SAD selects USB WASAPI or Bluetooth Opus over HID for the controller speaker automatically.
+
+| Tab | Controls |
+| --- | --- |
+| Haptics | **Haptic Feedback** and **Haptic Strength** control gameplay feedback. Start at 1.0. Values up to 3.0 increase intensity. **Bluetooth Haptic Strength** scales wireless vibration separately. |
+| Weapons | **Weapon Haptics** controls firing and reload vibration on foot. Each of the 13 families has a switch and a 0.0–3.0 multiplier. The Cutter and Arc Welder are under Sustained Energy. |
+| Triggers | **Adaptive Triggers** and **Trigger Strength** control resistance independently of grip vibration. |
+| Music | Optional soundtrack vibration sits underneath gameplay effects. The distributed TOML starts with music haptics off. |
+
+**On foot** · L2 has a weapon-specific initial snap and sustained resistance. Melee and the Cutter use smooth resistance. Supported reloads release L2 and restore it when the animation ends. Reload feedback depends on the animation and audio events a weapon sends. Boostpack thrust and landing impacts have separate feedback.
+
+**Ships** · The two triggers react independently to their assigned weapons. If SAD hasn't identified a weapon, fire each group separately once. In **Haptics → Ship Engine Haptics**, choose when to feel the engines. These modes leave ship weapon effects, takeoff, landing and touchdown active.
+
+| Mode | TOML value for `ShipEngineHapticsMode` | When it vibrates |
+| --- | --- | --- |
+| Continuous | `"Continuous"` | Normal flight and boost. This is the default. |
+| Accelerating Only | `"AcceleratingOnly"` | Gaining speed under thrust or boosting. |
+| Boost Only | `"BoostOnly"` | Boosting. |
+| Off | `"Off"` | Engine rumble is off. |
+
+**Land vehicles** · Supported vehicles have driving vibration, L2 resistance, mounted-weapon recoil, boost feedback and touchdown impacts. Boosting again during a REV-8 descent postpones the landing impact until touchdown.
+
+**Digipicks** · Hold the left stick to repeat rotation more slowly than the D-pad. Nudge the right stick or use L1/R1 to change patterns. Rotation, selection, insertion and completion have distinct feedback.
+
+## Touchpad controls
+
+Open **Features** to change the six SAD shortcuts. The left touchpad click retains Starfield's native point-of-view control.
+
+| Input | Included action | TOML key |
+| --- | --- | --- |
+| Swipe up | Inventory | `SwipeUpAction` |
+| Swipe down | Missions | `SwipeDownAction` |
+| Swipe left | Powers | `SwipeLeftAction` |
+| Swipe right | Skills | `SwipeRightAction` |
+| Press the right side of the touchpad | Map | `RightTouchpadPressAction` |
+| Create | Photo Mode | `CreateButtonAction` |
+
+Each shortcut can use any of the six actions above, open the Data Menu, toggle POV or be disabled. Before powers unlock, the Powers shortcut can open the Data Menu. Turning **Touchpad** off disables the six shortcuts and keeps their assignments. **Reset Touchpad Bindings to SAD Defaults** restores just those six bindings. Disabling Create here does not make it available in Starfield's controls menu.
+
+## Custom weapons
+
+Use one `[[CustomWeapons]]` block per weapon at the end of the TOML. Replace the sample EditorID with the weapon's internal `EDID` from Creation Kit or xEdit. A display name or numeric FormID will not match.
 
 ```toml
 [[CustomWeapons]]
@@ -138,553 +239,66 @@ L2TriggerProfile = "Medium"
 SpeakerAudioProfile = "Maelstrom"
 HandlingSpeakerAudioProfile = "Maelstrom"
 ReloadHapticsProfile = "Eon"
-
-[[CustomWeapons]]
-EditorID = "MyModdedPistolEditorID"
-ControllerFeedbackProfile = "Regulator"
-L2TriggerProfile = "Light"
-SpeakerAudioProfile = "Urban Eagle"
-HandlingSpeakerAudioProfile = "Urban Eagle"
-ReloadHapticsProfile = "Eon"
 ```
 
-`EditorID` is the weapon's internal editor ID (not its FormID, display name, or plugin filename). You can find it in the Starfield console using `help "part of weapon name" 4 WEAP`, or inspect the weapon's `EDID` in Creation Kit/xEdit. Any of the five profile fields can be omitted when you do not need that output category. Handling audio and reload haptics require compatible native weapon Wwise events.
+All five profile fields are optional. `ControllerFeedbackProfile` chooses R2 and firing haptics and supplies the inherited L2 profile. An explicit `L2TriggerProfile` can also stand alone. Firing audio and handling audio have separate profiles. Reload vibration follows the borrowed weapon's family controls. A modded weapon must emit compatible game events for the relevant effects to work.
 
-### Independent L2 profiles
-
-| `L2TriggerProfile` | Left-trigger behavior |
+| L2 profile | Feel |
 | --- | --- |
-| `"None"` | Neutral, no adaptive resistance. |
-| `"Light"` | Short initial snap and lighter-feeling resistance. |
-| `"Medium"` | Initial snap with more sustained resistance. |
-| `"Heavy"` | Same current tuning as Medium. |
-| `"Extreme"` | Stronger initial snap. |
-| `"Melee"` | Smooth medium resistance without a snap. |
-| `"ContinuousHeavy"` | Smooth heavier resistance without a snap. |
+| `None` | Free travel |
+| `Light` | A short snap with light resistance |
+| `Medium` or `Heavy` | Initial snap and sustained resistance. These share their current tuning. |
+| `Extreme` | Stronger snap, as on the Microgun |
+| `Melee` | Smooth medium resistance |
+| `ContinuousHeavy` | Smooth heavier resistance, as on the Cutter |
 
-When omitted, L2 inherits the mapped `ControllerFeedbackProfile` if available; otherwise SAD uses its normal weapon resolution and fallback. A valid explicit L2 override may be used alone, and does not alter R2, vibration, or speaker profiles. Custom L2 mappings obey `CustomWeaponAdaptiveTriggersEnabled`, `AdaptiveTriggers`, and `TriggerStrength`. Existing custom mappings do not need to be rewritten.
+`CustomWeaponsEnabled`, `CustomWeaponAdaptiveTriggersEnabled` and `CustomWeaponSpeakerAudioEnabled` control vibration, triggers and sound separately. Their parent controls must be enabled too. See the [custom weapon guide](https://www.nexusmods.com/starfield/articles/1142) for profile names and examples.
 
-Reload vibrations respect the existing **Weapon Haptics** master toggle and per-family
-enable/strength settings (including live SFSE changes). A custom weapon using
-`ReloadHapticsProfile` uses its borrowed profile's weapon family for those settings
-and also respects the independent **Custom Weapon Feedback** switch. Controller
-speaker audio remains independent of reload vibrations.
+## Lightbar and battery indicators
 
-The corresponding global switches are `CustomWeaponsEnabled`, `CustomWeaponAdaptiveTriggersEnabled`, and `CustomWeaponSpeakerAudioEnabled`, alongside their parent haptics/trigger/speaker switches. For supported profile names and detailed examples, see the custom-weapons guide on the mod's Nexus article page.
+The main menu cycles white → blue → white. During gameplay, the lightbar shows player health on foot and in the REV-8, and ship health while piloting. Blue means above 50%, orange means 25–50%, and red means below 25%. Takeoff pulses blue and cyan, landing pulses amber and touchdown flashes white.
 
-## Lightbar and Battery Indicators
+The five white LEDs below the touchpad show remaining charge on USB and Bluetooth. Each LED represents a 20% band, from one LED at 0–20% to five at 81–100%. Turning **Lightbar** off leaves the battery display available.
 
-### Colored Lightbar
+## Configuration and reconnects
 
-When `Lightbar = true`, SAD uses the DualSense lightbar for contextual visual feedback.
+Most controls save when you change them. Sliders save when you finish dragging. **Apply and Save All** commits Edge edits. **Reload from TOML** reads the active file and discards unsaved Edge edits. Back up the file before a global reset.
 
-#### Player Health
+- **Reset to Defaults** retains saved Edge assignments. Built-in defaults can differ from the distributed file. For example, reset selects **Both** for voices and enables music haptics. To recover the exact shipped configuration, restore a clean copy of the supplied TOML.
+- **General → Operating Mode** defaults to **Full**. Set `OperatingMode = "ReconnectFixOnly"` and restart for passive reconnect repair alone. This mode omits SAD's gameplay controls and feedback.
+- **Features** includes **Bluetooth Power Off on Exit** and **Bluetooth Idle Timeout**. The supplied file enables both with a 15-minute idle timeout. Press PS to reconnect. USB power is unaffected.
+- **Diagnostics → Keep Log History** takes effect at the next launch and is independent of **Debug Logging**. Both ship off. Normally SAD overwrites the current log and leaves existing numbered backups alone. History keeps up to ten previous sessions.
 
-| Player Health | Lightbar |
+## Troubleshooting
+
+| Symptom | What to check |
 | --- | --- |
-| **Above 50%** | Blue |
-| **25%-50%** | Orange |
-| **Below 25%** | Red |
-
-#### Main Menu
-
-While the Main Menu is open, the lightbar smoothly breathes:
-
-    White -> Blue -> White
-
-The full breathing cycle is approximately four seconds.
-
-#### Ship Takeoff and Landing
-
-SAD also uses the lightbar during supported ship launch and landing sequences:
-
-| Ship Event | Lightbar |
-| --- | --- |
-| **Takeoff** | Blue / cyan |
-| **Landing** | Amber |
-| **Touchdown** | White flash |
-
-Setting:
-
-    Lightbar = false
-
-disables **all colored SAD lightbar effects**, including player health, Main Menu, land-vehicle health feedback, takeoff, landing, and touchdown lighting.
-
-### Battery Player LEDs
-
-The five small white **player-indicator LEDs below the touchpad** are used as a battery gauge on both USB and Bluetooth.
-
-These LEDs are separate from the colored lightbar.
-
-| Battery Level | Player LEDs |
-| --- | ---: |
-| **81%-100%** | 5 |
-| **61%-80%** | 4 |
-| **41%-60%** | 3 |
-| **21%-40%** | 2 |
-| **0%-20%** | 1 |
-
-The LED patterns remain symmetrical as battery charge decreases:
-
-- **1 LED:** center
-- **2 LEDs:** inner pair
-- **3 LEDs:** outer pair + center
-- **4 LEDs:** outer pair + inner pair
-- **5 LEDs:** all five
-
-Because these are the DualSense player-indicator LEDs rather than the colored lightbar, the battery gauge is independent of `Lightbar = false`.
-
-## Requirements
-
-### Required
-
-- **Starfield for PC**
-- **Windows**
-- **Sony DualSense or DualSense Edge controller**  
-  DualSense Edge is supported for SAD's standard DualSense feature set. On USB, SAD follows the HID-reported output size, including the Edge's larger 64-byte output report.
-  Edge-specific features such as rear paddles and Fn controls are not currently used by SAD.
-
-  **DualSense Edge fix credit:** Special thanks to Nexus user [CUZZINCHIZZY](https://next.nexusmods.com/profile/CUZZINCHIZZY), who identified the USB output-size fix by testing and confirming that padding SAD's normal 48-byte USB report to the Edge's HID-reported 64-byte output size restored functionality.
-- **USB or Bluetooth controller connection**
-- **SFSE (Starfield Script Extender)** - required to load the SAD plugin DLL
-- **Address Library for SFSE Plugins** - required by SAD/CommonLibSF for runtime address relocation
-
-### Optional
-
-- **SFSE Menu Framework / compatible in-game settings menu support** - only needed if you want to change SAD settings from inside Starfield
-
-You do **not** need the in-game menu to use SAD. If you prefer, configure the mod entirely through `StarfieldDualSense.toml`.
-
-> **Important dependency distinction:** **SFSE and Address Library for SFSE Plugins are required.** The **menu framework is optional**. Without the menu framework, SAD still runs normally and reads its settings from the TOML file.
-
-## Native USB and Bluetooth - No DSX Required
-
-SAD communicates directly with a real DualSense over **USB or Bluetooth**. A controller wrapper is not required.
-
-SAD does **not** require:
-
-- DSX
-- DualSenseX
-- reWASD
-- an Xbox-controller wrapper
-- a virtual-controller layer
-
-Software that masks, remaps, or virtualizes the DualSense should normally be **disabled while using SAD**, because it can interfere with physical-controller detection, PlayStation identity, input, adaptive triggers, lightbar output, controller audio, or reconnect handling.
-
-### USB vs Bluetooth
-
-| Capability | USB | Bluetooth |
-| --- | --- | --- |
-| **Physical DualSense input** | Native | Native SAD HID bridge |
-| **Adaptive triggers** | Supported | Supported |
-| **Touchpad shortcuts** | Supported | Supported |
-| **Colored lightbar** | Supported | Supported |
-| **Battery player LEDs** | Supported | Supported |
-| **Gameplay haptic feedback** | DualSense 4-channel audio-haptics path | Native Bluetooth vibration feedback for supported effects |
-| **Controller speaker** | USB WASAPI / internal speaker | Real-time Opus audio over DualSense HID |
-| **Speaker transport selection** | Automatic | Automatic |
-
-SAD automatically chooses the correct controller-speaker transport:
-
-    USB       -> WASAPI
-    Bluetooth -> Opus / HID
-
-Bluetooth also has its own haptic-strength setting:
-
-    BluetoothHapticStrength = 1.0
-
-This allows Bluetooth vibration strength to be tuned independently without changing the established USB haptic level.
-
-USB remains the reference path for the DualSense's native 4-channel audio-haptics capability, while Bluetooth uses SAD's native wireless feedback implementation.
-
-## Bluetooth Power Management
-
-SAD can automatically power off a **Bluetooth-connected DualSense** when the controller is no longer needed. These features apply only to Bluetooth connections; **USB-connected controllers are unaffected**.
-
-The default settings are:
-
-    BluetoothPowerOffOnExit = true
-    BluetoothIdleTimeoutEnabled = true
-    BluetoothIdleTimeoutMinutes = 15
-
-### Power off when Starfield exits
-
-With:
-
-    BluetoothPowerOffOnExit = true
-
-SAD intentionally disconnects and powers off the Bluetooth DualSense when Starfield closes.
-
-Set it to `false` if you want the controller to remain connected after exiting the game.
-
-### Bluetooth idle timeout
-
-With:
-
-    BluetoothIdleTimeoutEnabled = true
-    BluetoothIdleTimeoutMinutes = 15
-
-SAD powers off the Bluetooth DualSense after the configured period of controller inactivity.
-
-The default timeout is **15 minutes**. The in-game settings menu allows values from **1 to 60 minutes**.
-
-The idle timer is based on meaningful physical controller activity. Buttons, D-pad input, touchpad use, triggers, and stick movement reset the timer. Holding a meaningful control also keeps the controller awake, while normal stick drift, trigger noise, gyro data, haptics, lightbar output, and other controller output do not count as user activity.
-
-### Reconnecting after automatic power-off
-
-If SAD powers off the controller because of the idle timeout, Starfield does **not** need to be restarted.
-
-Press the **PS button** to reconnect the DualSense. SAD will detect the Bluetooth controller again and restore its normal runtime handling.
-
-### In-game settings
-
-When the optional SFSE Menu Framework integration is installed, these controls are available under **Controller Features**:
-
-- **Bluetooth Power Off on Exit**
-- **Bluetooth Idle Timeout**
-- **Bluetooth Idle Timeout Minutes**
-
-Changes apply live and are saved back to `StarfieldDualSense.toml`.
-
-> **Note:** The idle timeout is handled by the SAD plugin while Starfield is running. It is not a system-wide Windows controller sleep timer. `BluetoothPowerOffOnExit` separately handles powering off the controller when the game closes.
-
----
-
-## Important: Disable Starfield's Accessibility Adaptive Triggers
-
-Before using SAD's adaptive-trigger system, open Starfield's own settings and set:
-
-**Settings → Accessibility → Adaptive Triggers → OFF**
-
-Starfield's built-in accessibility trigger option can conflict with SAD's trigger presentation, so SAD expects that setting to be disabled.
-
-![Starfield Accessibility menu with Adaptive Triggers set to OFF](accessibility_settings.png)
-
----
-
-## Known Issues
-
-Intermittent vibration loss has been observed on DualSense Edge during testing, including reload vibration that later recovers. The cause is not confirmed; this release does not claim to resolve it.
-
-## Installation
-
-### 1. Install SFSE
-
-Install a version of **SFSE** compatible with your installed Starfield runtime.
-
-Located here: https://www.nexusmods.com/starfield/mods/106
-
-SAD is an SFSE plugin and is loaded from the standard SFSE plugin directory.
-
-### 2. Install Address Library for SFSE Plugins
-
-Install **Address Library for SFSE Plugins**.
-
-Located here: https://www.nexusmods.com/starfield/mods/3256
-
-SAD uses CommonLibSF relocation support and requires Address Library at runtime.
-
-### 3. Install SAD
-
-A normal runtime installation places these files under your Starfield `Data` directory:
-
-```text
-Data\SFSE\Plugins\StarfieldDualSense.dll
-Data\SFSE\Plugins\StarfieldDualSense.toml
-```
-
-You can also install SAD with a mod manager such as **Vortex** or **Mod Organizer 2 (MO2)** instead of copying the files manually.
-
-### 4. Optional: install in-game menu support
-
-If you want to change SAD settings from inside the game, install the compatible SFSE Menu Framework mod.
-
-Located here: https://www.nexusmods.com/starfield/mods/18201
-
-If you do **not** want the in-game menu, skip that part and edit:
-
-```text
-Data\SFSE\Plugins\StarfieldDualSense.toml
-```
-
-directly.
-
-### 5. Connect the DualSense
-
-Connect the controller before launching Starfield.
-
-You can use either:
-
-- **USB**
-- **Bluetooth**
-
-For Bluetooth, pair the DualSense normally through Windows. No DSX, DualSenseX, reWASD, or virtual Xbox controller is required.
-### 6. Disable Starfield's own Adaptive Triggers accessibility option
-
-Set **Settings → Accessibility → Adaptive Triggers** to **OFF** as shown above.
-
----
-
-## Configuration
-
-The default configuration lives at:
-
-```text
-config\StarfieldDualSense.toml
-```
-
-and the installed runtime configuration normally lives at:
-
-```text
-Data\SFSE\Plugins\StarfieldDualSense.toml
-```
-
-The TOML is organized by feature area and documents the accepted syntax and ranges directly in the file.
-
-### Main settings
-
-| Area | Examples |
-| --- | --- |
-| Runtime | `OperatingMode`, `DualSenseReconnectFix` |
-| Adaptive Triggers | `AdaptiveTriggers`, `TriggerStrength` |
-| Haptics | `AdvancedHaptics`, `HapticStrength`, `BluetoothHapticStrength`, `BoostpackHaptics`, `BoostpackHapticsStrength`, `MusicHapticsEnabled`, `MusicHapticsStrength` |
-| Weapon Haptics | `WeaponHaptics` plus per-family enable and `0.0-3.0` strength controls for ballistic handguns, rapid ballistics, ballistic rifles, precision ballistics, shotguns, heavy ballistics, launchers, magnetic, laser, particle, sustained-energy, EM, and melee weapons |
-| Controller Speaker | `ControllerSpeaker`, `SpeakerVolume`, `SpeakerOutputMode`, `SpeakerComms`, `SpeakerVoiceLanguage`, `SpeakerScannerUI`, `SpeakerMenuSounds`, `SpeakerWeapons`, `SpeakerWeaponsVolume`, `SpeakerDigipick`, `SpeakerCrafting`, `SpeakerShipSystems`, `SpeakerLandVehicle`, `SpeakerLandVehicleVolume`, `SpeakerBoostpack`, `SpeakerBoostpackVolume` |
-| Custom Weapons | `[[CustomWeapons]]`, `EditorID`, `ControllerFeedbackProfile`, `SpeakerAudioProfile`, `HandlingSpeakerAudioProfile`, `CustomWeaponsEnabled`, `CustomWeaponAdaptiveTriggersEnabled`, `CustomWeaponSpeakerAudioEnabled` |
-| Controller Features | `Lightbar`, `Touchpad`, `SwipeUpAction`, `SwipeDownAction`, `SwipeLeftAction`, `SwipeRightAction`, `RightTouchpadPressAction`, `CreateButtonAction`, `BluetoothPowerOffOnExit`, `BluetoothIdleTimeoutEnabled`, `BluetoothIdleTimeoutMinutes` |
-| Diagnostics | `DebugLogging` |
-
-### Haptic Strength
-
-`HapticStrength` supports a range of `0.0` to `3.0`.
-
-- `1.0` preserves SAD's normal haptic tuning exactly.
-- Values below `1.0` reduce haptic strength as before.
-- `1.0` through `2.0` uses the first overdrive curve.
-- `2.0` remains at the previously tested `2.5x` effective pre-limit gain.
-- Values above `2.0` enter the extreme overdrive range.
-- `3.0` reaches `5.0x` effective pre-limit gain before final actuator-output clamping.
-
-Bluetooth still applies the separate `BluetoothHapticStrength` multiplier to SAD's Bluetooth-compatible feedback.
-
-### Operating modes
-
-`OperatingMode` accepts two modes:
-
-```toml
-OperatingMode = "Full"
-```
-
-Runs the full SAD feature set.
-
-```toml
-OperatingMode = "ReconnectFixOnly"
-```
-
-Runs only the passive DualSense reconnect-repair path. In this mode, the reconnect fix is forced on and SAD does not run the normal haptics, adaptive triggers, speaker, lightbar, touchpad, or other full-mode feedback systems.
-
-See [`config/StarfieldDualSense.toml`](config/StarfieldDualSense.toml) for the current settings, comments, valid values, and ranges.
-
----
-
-## Controller-Speaker Startup and Land Vehicle Sounds
-
-SAD prepares the three main-menu UI cues first, followed by the supported 43 UI, boostpack, and land-vehicle sounds. The **original exhaustive weapon resolver** then prepares all **495 weapon audio variants** during startup; gameplay reuses the completed cache when available and retains the original runtime fallback if preparation is incomplete. No separate external audio assets are required.
-
-These settings can be adjusted in the SFSE settings menu or the default TOML:
-
-```toml
-SpeakerMenuSounds = true
-SpeakerShipSystems = true
-SpeakerLandVehicle = true
-SpeakerLandVehicleVolume = 0.7
-```
-
-`SpeakerMenuSounds` controls supported menu cues independently of scanner/UI cues. `SpeakerLandVehicle` and `SpeakerLandVehicleVolume` control land-vehicle controller-speaker audio; the volume accepts `0.0` to `1.0`. `SpeakerShipSystems` is the separate ship-system speaker category switch. The `ControllerSpeaker` master switch still disables every speaker category.
-
-**Land vehicle compatibility:** Audio support depends on each vehicle's in-game events. SAD plays the Deimog's engine/running, thrust/boost, and authentic rocket-launcher firing sounds through the DualSense speaker over USB and Bluetooth. **The Deimog Creation is optional:** when it is not installed, SAD skips its rocket audio automatically; standard REV-8 and other supported features remain available. No Deimog sound assets are bundled with SAD; the sounds are read from an installed Deimog Creation.
-
-## Controller Speaker Output Modes
-
-SAD supports the DualSense controller speaker over both USB and Bluetooth.
-
-The transport is selected automatically:
-
-    USB       -> WASAPI
-    Bluetooth -> Opus / HID
-
-The normal controller-speaker categories and volume settings apply regardless of the active transport.
-
-For supported remote/radio communication and dataslate voice:
-
-    SpeakerOutputMode = "Both"
-
-plays qualifying audio through Starfield's normal output and the controller speaker.
-
-    SpeakerOutputMode = "ControllerOnly"
-
-routes qualifying controller voice to the DualSense while preventing duplicate normal-output playback after controller playback has been accepted.
-
-For spoken dataslates, SAD preserves Starfield's native audio-event lifecycle rather than simply stopping the original event. This keeps native **STOP**, **PLAY**, and post-menu-exit continuation behavior working while `ControllerOnly` is active.
-
-Weapon, Digipick, crafting, boostpack, and other supported speaker categories have their own settings and remain tied to their intended game behavior.
-
-### Live Controller-Speaker Settings
-
-The following settings apply live without requiring a game restart:
-
-- `ControllerSpeaker`
-- `SpeakerVolume`
-- `SpeakerOutputMode`
-- `SpeakerComms`
-- `SpeakerVoiceLanguage`
-- supported speaker-category toggles
-
-Changing the output mode, communications setting, or voice language clears stale controller voice before the new policy takes effect.
-
-### Radio / Comms Language
-
-SAD can use Starfield's localized voice archives for supported radio and remote communications routed through the DualSense speaker.
-
-The default is:
-
-    SpeakerVoiceLanguage = "Auto"
-
-`Auto` follows Starfield's supported voice-language settings. If localized voices are disabled, the language cannot be resolved, or Starfield reports an unsupported voice language, SAD falls back to English.
-
-Supported values are:
-
-    Auto
-    English
-    French
-    German
-    Spanish
-    Japanese
-
-Choosing a language explicitly overrides `Auto`. The corresponding Starfield localized voice archives must be installed for that language; SAD does not silently substitute English dialogue when an explicitly selected localized archive is unavailable.
-
-Ship radio/intercom static and other non-voice communication effects are language-independent and use Starfield's normal sound-effect archives, so they work with every supported voice language.
-
-`SpeakerComms = false` disables supported radio/comms voice and ship radio/intercom static from the controller speaker.
-
-## Building From Source
-
-### Prerequisites
-
-- Windows
-- Git
-- Visual Studio / MSVC C++ build tools
-- **XMake 3.0.0+**
-- C++23-capable toolchain
-
-### Bootstrap CommonLibSF
-
-From the repository root:
+| Missing PlayStation prompts or controller input | Disable Steam Input for Starfield and close controller wrappers. Check the active mod profile, SFSE version and Address Library. For Bluetooth, wait for SAD to initialize. |
+| Feedback stops after using the keyboard or switching windows | Bring Starfield to the foreground and move a stick. Check the three automatic feedback switches if you use mixed input. |
+| Edge buttons do nothing | Confirm Starfield 1.16.244.0, Full mode, Enable Edge Button Mapping and saved assignments. See [upgrading](#upgrading-from-v090) if you kept an older TOML. |
+| A mapped power does nothing | Equip any power first, verify the assigned one is learned, and check your available energy. Release the button and try again in gameplay. |
+| No motion while aiming | Enable gyro, return to gameplay, release L2 and pull it again. Check the activation mode and whether Gyro Toggle paused it. |
+| A slate or radio call is silent | Check its output, category volume, master volume and voice language. On USB also check the DualSense audio device's Windows volume. |
+| A controller effect is missing | Compare USB and Bluetooth with the same action. For an Edge vibration dropout, record whether it follows a reload, focus change or reconnect. Earlier intermittent reports have no single confirmed cause. |
+
+For a bug report, include the game version, controller model, connection type and shortest steps that reproduce it. Close Starfield and attach the log from `Documents\My Games\Starfield\SFSE\Logs\StarfieldDualSense.log` before the next launch.
+
+## Building from source
+
+For developers, use Windows x64, Git, Visual Studio with the MSVC C++23 tools, PowerShell 7 and XMake 3.0.0 or newer. Run the bootstrap scripts in the repository root. If XMake is missing and winget is available, use `-InstallXMake` with the first command.
 
 ```powershell
 .\scripts\bootstrap.ps1
-```
-
-If XMake is not installed and `winget` is available:
-
-```powershell
-.\scripts\bootstrap.ps1 -InstallXMake
-```
-
-### Bootstrap pinned Vorbis decoder inputs
-
-```powershell
 .\scripts\bootstrap-vorbis-deps.ps1
-```
-
-The decoder bootstrap script downloads pinned `stb_vorbis` and `ww2ogg` inputs and verifies their Git blob hashes before use.
-
-### Build
-
-```powershell
 .\scripts\build.ps1
 ```
 
-### Build and install
+The bootstrap scripts prepare CommonLibSF and the pinned Vorbis decoder inputs. The regular build helper supports `-Install` for development. The v1.0.0 release helper, `Build_SAD_v1.0.0_Release.ps1`, runs 24 test targets and saves a Windows x64 Release DLL, stock TOML and checksum manifest. Its `-VerifyOnly` option checks a saved candidate without building. Add `-InstalledDll` with a path to compare a deployed copy.
 
-```powershell
-.\scripts\build.ps1 -Install
-```
+The project keeps implementation in `src/`, headers in `include/`, configuration in `config/`, build helpers in `scripts/` and regression coverage in `tests/`. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-The project currently targets **x64**, **C++23**, and **XMake 3.0.0+**.
+## Credits and license
 
----
+Thanks to [CUZZINCHIZZY](https://next.nexusmods.com/profile/CUZZINCHIZZY) for identifying and testing the DualSense Edge USB report-size fix, [vadimtrifonov](https://github.com/vadimtrifonov) for the controller I/O cleanup contribution, and everyone who tested the mod and reported issues.
 
-## Project Layout
-
-```text
-config/      Default runtime configuration
-docs/        Design notes, implementation plans, and hardware/testing records
-include/     Public/internal project headers
-scripts/     Bootstrap and build helpers
-src/         Plugin, runtime, platform, and tooling source
-tests/       Focused C++ and Python regression tests
-xmake.lua    Build configuration
-```
-
-The repository intentionally keeps extensive engineering and test history. If you are interested in how a specific feature was discovered or validated, browse [`docs/testing`](docs/testing), [`docs/superpowers/specs`](docs/superpowers/specs), and [`docs/superpowers/plans`](docs/superpowers/plans).
-
-For version history, see [`CHANGELOG.md`](CHANGELOG.md).
-
----
-
-## Design Philosophy
-
-SAD is deliberately built to avoid feeling like a layer pasted on top of Starfield.
-
-The project favors:
-
-- native Starfield state and event authority
-- real physical DualSense input
-- actual game audio for controller-speaker features
-- feature-specific haptics instead of one-size-fits-all vibration
-- finite, contextual adaptive-trigger effects
-- hard menu/loading/lifecycle boundaries so stale feedback does not leak between game states
-- direct physical DualSense behavior over USB and Bluetooth instead of virtual Xbox-controller emulation
-
-The result is intended to feel **integrated with Starfield**, not merely connected to it.
-
----
-
-## Troubleshooting Basics
-
-If SAD is not behaving as expected, start with these checks:
-
-1. Confirm the DualSense is connected directly by **USB or Bluetooth**.
-2. Confirm **SFSE** is installed and compatible with your Starfield runtime.
-3. Confirm **Address Library for SFSE Plugins** is installed and compatible with your Starfield runtime.
-4. Confirm `StarfieldDualSense.dll` and `StarfieldDualSense.toml` are under `Data\SFSE\Plugins`.
-5. Set Starfield's **Accessibility -> Adaptive Triggers** option to **OFF**.
-6. Disable DSX, DualSenseX, reWASD, virtual Xbox controllers, and other controller-remapping/wrapper software while testing SAD.
-7. Check your TOML settings and enable `DebugLogging` only when diagnostic logs are actually needed.
-8. If a problem appears only on Bluetooth, compare the same action once over USB to determine whether the issue is transport-specific.
-
-### Bluetooth-Specific Checks
-
-If Bluetooth input works but a specific feedback feature does not:
-
-- confirm Windows still reports the physical DualSense as connected
-- make sure another controller utility has not taken ownership of the device
-- check `BluetoothHapticStrength` if Bluetooth vibration is too weak or too strong
-- remember that USB uses the DualSense 4-channel audio-haptics path while Bluetooth uses SAD's native wireless vibration implementation
-
-Controller-speaker audio automatically switches between USB WASAPI and Bluetooth Opus/HID when the active transport changes.
-
-## License
-
-Starfield Advanced DualSense is licensed under the **GNU General Public License v3.0**.
-
-See [`LICENSE`](LICENSE) for the full license text.
-
----
-
-## Disclaimer
-
-Starfield and related names are trademarks of Bethesda Softworks / ZeniMax Media. DualSense and PlayStation are trademarks of Sony Interactive Entertainment.
-
-This is a fan-made project and is not affiliated with or endorsed by Bethesda, ZeniMax, Sony, or PlayStation.
+SAD uses the [GNU General Public License v3.0](LICENSE). Starfield and related names are trademarks of Bethesda Softworks / ZeniMax Media. DualSense and PlayStation are trademarks of Sony Interactive Entertainment. This fan project is independent of Bethesda, ZeniMax, Sony and PlayStation.

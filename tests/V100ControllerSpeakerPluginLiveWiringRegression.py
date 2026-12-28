@@ -45,6 +45,7 @@ check(
     and "const auto speakerLive = sds::controllerSpeakerLiveSettings(config);" in live,
 )
 
+live = extract_function(plugin, "void applySpeakerInputPolicyLocked() noexcept")
 enable_branch = live.find("if (speakerLive.controllerSpeaker)")
 route_on = live.find("g_controller->setControllerSpeakerRoutingEnabled(true)", enable_branch)
 manager_on = live.find("g_speakerManager->applyLiveSettings(speakerLive)", route_on)
@@ -111,7 +112,7 @@ source_marker = (
 )
 source_pos = plugin.find(source_marker)
 comms_gate_pos = plugin.find(
-    "g_speakerManager->categoryEnabled(sds::SpeakerCategory::Comms)",
+    "g_speakerManager->categoryEnabled(category)",
     source_pos,
 )
 decode_work_pos = plugin.find("buildRemoteVoFilesystemCandidates", source_pos)
@@ -119,6 +120,7 @@ decode_work_pos = plugin.find("buildRemoteVoFilesystemCandidates", source_pos)
 check(
     "remote VO live Comms gate rejects before filesystem/decode work",
     source_pos >= 0
+    and "dataslateVoice ? sds::SpeakerCategory::Comms : sds::SpeakerCategory::Radio" in plugin[source_pos:comms_gate_pos]
     and comms_gate_pos > source_pos
     and decode_work_pos > comms_gate_pos,
 )
@@ -143,6 +145,7 @@ check(
     "remote VO output mode is read live at submission decision",
     dynamic_mode_pos > source_pos
     and "g_speakerManager->outputMode()" in mode_window
+    and "g_speakerManager->radioOutputMode()" in mode_window
     and "config.speakerOutputMode" not in mode_window,
 )
 

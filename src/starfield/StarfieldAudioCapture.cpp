@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/StarfieldAudioCapture.h>
+#include <StarfieldDualSense/SpeakerInputActivity.h>
 #include <StarfieldDualSense/InputDiagnostics.h>
 #include <StarfieldDualSense/MusicSelectionRecon.h>
 #include <StarfieldDualSense/UiAudioCandidateCatalog.h>
@@ -385,6 +386,8 @@ namespace
 
     struct AudioPostDiagnostic
     {
+        std::uint64_t inputEpoch{};
+        bool inputSuppressed{};
         std::uint64_t sequence{ 0 };
         std::int64_t captureSteadyMicros{ 0 };
         std::uint32_t threadId{ 0 };
@@ -403,6 +406,7 @@ namespace
         bool hasMemory{ false };
         bool hasFilePath{ false };
         bool dialogueMenuActive{ false };
+        bool dataslateNativeSilent{ false };
         std::uint16_t filePathLength{ 0 };
         std::array<wchar_t, kMaxFilePathCharacters> filePath{};
         std::uint8_t samplePrefixSize{ 0 };
@@ -730,6 +734,7 @@ struct sds::StarfieldAudioCapture::Impl
     DeferredCaptureQueue<WeaponSfxPostRecord, kWeaponSfxQueueCapacity> weaponSfxRecords{};
     DeferredCaptureQueue<UiAudioPostRecord, kUiAudioQueueCapacity> uiAudioRecords{};
     DeferredCaptureQueue<MusicReconPostRecord, kMusicReconQueueCapacity> musicReconRecords{};
+    std::atomic<std::uint32_t> pendingSilentSlates{ 0 };
     std::atomic<std::uint64_t> dropped{ 0 };
     std::atomic<std::uint64_t> weaponSfxDropped{ 0 };
     std::atomic<std::uint64_t> uiAudioDropped{ 0 };
@@ -870,6 +875,8 @@ namespace
                 record.flags = flags;
                 record.externalCount = externalCount;
                 record.externalIndex = static_cast<std::uint32_t>(i);
+                record.inputEpoch = sds::speakerInputActivity().epoch();
+                record.inputSuppressed = sds::speakerInputActivity().suppressed();
                 record.externalCookie = source.iExternalSrcCookie;
                 record.codecId = source.idCodec;
                 record.fileId = source.idFile;
@@ -1012,6 +1019,7 @@ namespace
         void* const effectiveCookie = injectDurationCallback ? nullptr : cookie;
 
         const bool routeDataslateNativeSilently =
+            !sds::speakerInputActivity().suppressed() && shouldRecord &&
             g_dataslateSilentEmitterRoutingEnabled.load(
                 std::memory_order_acquire) &&
             g_dataslateSilentEmitterReady.load(
@@ -1022,6 +1030,9 @@ namespace
             externalSources[0].iExternalSrcCookie ==
                 RE::BGSAudio::kExternalSourceCookie;
 
+        // Account for silent posts until the game thread consumes them.
+        // No decoding, allocation or controller calls on the audio thread.
+        if (routeDataslateNativeSilently) observer->pendingSilentSlates.fetch_add(1, std::memory_order_release);
         const auto forwardedGameObjectId =
             routeDataslateNativeSilently ?
                 kDataslateSilentEmitterId :
@@ -1046,9 +1057,11 @@ namespace
 
         if (shouldRecord) {
             record.returnedPlayingId = returnedPlayingId;
-            if (auto* observer = static_cast<sds::StarfieldAudioCapture::Impl*>(
-                    g_captureObserver.load(std::memory_order_acquire));
-                observer && !observer->records.tryPush(record)) {
+            record.dataslateNativeSilent = routeDataslateNativeSilently;
+            if (observer && observer == g_captureObserver.load(std::memory_order_acquire) &&
+                !observer->records.tryPush(record)) {
+                if (routeDataslateNativeSilently)
+                    observer->pendingSilentSlates.fetch_sub(1, std::memory_order_release);
                 observer->dropped.fetch_add(1, std::memory_order_relaxed);
             }
         }
@@ -1277,6 +1290,11 @@ void sds::StarfieldAudioCapture::stop() noexcept
         std::memory_order_acquire);
 }
 
+bool sds::StarfieldAudioCapture::hasPendingSilentSlate() const noexcept
+{
+    return _impl && _impl->pendingSilentSlates.load(std::memory_order_acquire) != 0;
+}
+
 void sds::StarfieldAudioCapture::drainDiagnostics()
 {
     if (!_impl) {
@@ -1285,6 +1303,8 @@ void sds::StarfieldAudioCapture::drainDiagnostics()
 
     AudioPostDiagnostic record{};
     while (_impl->records.tryPop(record)) {
+        if (record.dataslateNativeSilent)
+            _impl->pendingSilentSlates.fetch_sub(1, std::memory_order_release);
         if (_impl->log) {
             _impl->log(formatDiagnostic(record));
         }
@@ -1303,7 +1323,8 @@ void sds::StarfieldAudioCapture::drainDiagnostics()
             .originalPlayingId = record.returnedPlayingId,
         };
 
-        if (_impl->sourceProbe && qualifiesRemoteCommsVoCandidate(candidate)) {
+        if (_impl->sourceProbe && (qualifiesRemoteCommsVoCandidate(candidate) ||
+            qualifiesShipChatterCandidate(candidate))) {
             const RemoteVoMirrorRequest readyRequest{
                 .eventId = record.eventId,
                 .externalCookie = record.externalCookie,
@@ -1314,6 +1335,9 @@ void sds::StarfieldAudioCapture::drainDiagnostics()
                 .sequence = record.sequence,
                 .captureSteadyMicros = record.captureSteadyMicros,
                 .originalPlayingId = record.returnedPlayingId,
+                .dataslateNativeSilent = record.dataslateNativeSilent,
+                .inputEpoch = record.inputEpoch,
+                .inputSuppressed = record.inputSuppressed,
             };
             if (_impl->log) {
                 char message[224]{};
@@ -1666,7 +1690,7 @@ bool sds::StarfieldAudioCapture::dataslateControllerOnlyRoutingActive() const no
 {
 
     return
-
+        !sds::speakerInputActivity().suppressed() &&
         g_dataslateSilentEmitterRoutingEnabled.load(
 
             std::memory_order_acquire) &&

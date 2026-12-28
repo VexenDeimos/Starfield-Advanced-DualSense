@@ -156,6 +156,7 @@ namespace sds
             std::string_view line,
             std::string_view key)
         {
+            if (line.starts_with("\xEF\xBB\xBF")) line.remove_prefix(3);
             while (
                 !line.empty() &&
                 (line.back() == '\r' ||
@@ -333,7 +334,37 @@ namespace sds
         std::vector<SerializedSetting>
             serialize(const Config& config)
         {
-            return {
+            std::vector<SerializedSetting> result{
+                { "GyroEnabled", boolText(config.gyro.enabled) },
+                { "GyroShipEnabled", boolText(config.gyro.shipGyro) },
+                { "GyroLandVehicleEnabled", boolText(config.gyro.landVehicleGyro) },
+                { "GyroShipHorizontalSensitivity", formatFloat(config.gyro.shipHorizontalSensitivity) },
+                { "GyroShipVerticalSensitivity", formatFloat(config.gyro.shipVerticalSensitivity) },
+                { "GyroShipMaximumSpeed", formatFloat(config.gyro.shipMaximumSpeed) },
+                { "GyroShipDeadzone", formatFloat(config.gyro.shipDeadzone) },
+                { "GyroShipSmoothingMs", formatFloat(config.gyro.shipSmoothingMs) },
+                { "GyroShipInvertHorizontal", boolText(config.gyro.shipInvertHorizontal) },
+                { "GyroShipInvertVertical", boolText(config.gyro.shipInvertVertical) },
+                { "GyroLandSensitivity", formatFloat(config.gyro.landSensitivity) },
+                { "GyroLandMaximumSteering", formatFloat(config.gyro.landMaximumSteering) },
+                { "GyroLandDeadzoneDegrees", formatFloat(config.gyro.landDeadzoneDegrees) },
+                { "GyroLandFullTurnDegrees", formatFloat(config.gyro.landFullTurnDegrees) },
+                { "GyroLandSmoothingMs", formatFloat(config.gyro.landSmoothingMs) },
+                { "GyroLandInvertSteering", boolText(config.gyro.landInvertSteering) },
+                { "GyroLandTiltDrive", boolText(config.gyro.landTiltDrive) },
+                { "GyroLandDriveDeadzoneDegrees", formatFloat(config.gyro.landDriveDeadzoneDegrees) },
+                { "GyroLandFullDriveDegrees", formatFloat(config.gyro.landFullDriveDegrees) },
+                { "GyroLandMaximumDrive", formatFloat(config.gyro.landMaximumDrive) },
+                { "GyroLandInvertDrive", boolText(config.gyro.landInvertDrive) },
+                { "GyroActivationMode", quote(gyroActivationValue(config.gyro.activation)) },
+                { "GyroHorizontalSensitivity", formatFloat(config.gyro.horizontalSensitivity) },
+                { "GyroVerticalSensitivity", formatFloat(config.gyro.verticalSensitivity) },
+                { "GyroMaximumSpeed", formatFloat(config.gyro.maximumSpeed) },
+                { "GyroDeadzone", formatFloat(config.gyro.deadzone) },
+                { "GyroSmoothingMs", formatFloat(config.gyro.smoothingMs) },
+                { "GyroInvertHorizontal", boolText(config.gyro.invertHorizontal) },
+                { "GyroInvertVertical", boolText(config.gyro.invertVertical) },
+                { "GyroAimingSpace", quote(gyroAimingSpaceValue(config.gyro.aimingSpace)) },
                 {
                     "OperatingMode",
                     quote(
@@ -353,6 +384,10 @@ namespace sds
                     boolText(config.adaptiveTriggers)
                 },
                 {
+                    "TriggersAutoDisableKeyboardMouse",
+                    boolText(config.triggersAutoDisableKeyboardMouse)
+                },
+                {
                     "TriggerStrength",
                     formatFloat(config.triggerStrength)
                 },
@@ -360,6 +395,10 @@ namespace sds
                 {
                     "AdvancedHaptics",
                     boolText(config.advancedHaptics)
+                },
+                {
+                    "HapticsAutoMuteKeyboardMouse",
+                    boolText(config.hapticsAutoMuteKeyboardMouse)
                 },
                 {
                     "HapticStrength",
@@ -533,8 +572,8 @@ namespace sds
                     boolText(config.controllerSpeaker)
                 },
                 {
-                    "SpeakerVolume",
-                    formatFloat(config.speakerVolume)
+                    "SpeakerAutoMuteKeyboardMouse",
+                    boolText(config.speakerAutoMuteKeyboardMouse)
                 },
                 {
                     "SpeakerOutputMode",
@@ -548,6 +587,7 @@ namespace sds
                     "SpeakerComms",
                     boolText(config.speakerComms)
                 },
+                { "RadioOutput", quote(voiceOutputToken(resolvedRadioOutput(config))) },
                 {
                     "SpeakerVoiceLanguage",
                     quote(
@@ -571,11 +611,6 @@ namespace sds
                     boolText(config.customWeaponSpeakerAudioEnabled)
                 },
                 {
-                    "SpeakerWeaponsVolume",
-                    formatFloat(
-                        config.speakerWeaponsVolume)
-                },
-                {
                     "SpeakerDigipick",
                     boolText(config.speakerDigipick)
                 },
@@ -588,15 +623,9 @@ namespace sds
                     boolText(config.speakerShipSystems)
                 },
                 { "SpeakerLandVehicle", boolText(config.speakerLandVehicle) },
-                { "SpeakerLandVehicleVolume", formatFloat(config.speakerLandVehicleVolume) },
                 {
                     "SpeakerBoostpack",
                     boolText(config.speakerBoostpack)
-                },
-                {
-                    "SpeakerBoostpackVolume",
-                    formatFloat(
-                        config.speakerBoostpackVolume)
                 },
 
                 {
@@ -634,14 +663,21 @@ namespace sds
                     "DebugLogging",
                     boolText(config.debugLogging)
                 },
+                { "KeepLogHistory", boolText(config.keepLogHistory) },
             };
+            for (const auto& volume : kSpeakerVolumeSettings) {
+                result.push_back({ volume.key, formatFloat(config.*(volume.field)) });
+            }
+            return result;
         }
     }
 
     SettingsService::SettingsService(
         std::filesystem::path configPath) :
         configPath_(std::move(configPath))
-    {}
+    {
+        current_.radioOutput = resolvedRadioOutput(current_);
+    }
 
     bool SettingsService::load()
     {
@@ -665,13 +701,18 @@ namespace sds
             current_.dualSenseReconnectFix = true;
         }
 
+        startupLogHistory_ = current_.keepLogHistory;
         restartRequired_ = false;
         return true;
     }
 
     bool SettingsService::reload()
     {
-        return load();
+        // The logger keeps the policy selected when Starfield launched.
+        const bool activeHistory = startupLogHistory_;
+        const bool loaded = load();
+        startupLogHistory_ = activeHistory;
+        return loaded;
     }
 
     bool SettingsService::save()
@@ -709,6 +750,50 @@ namespace sds
         std::vector<SerializedSetting> missing;
 
         for (const auto& setting : serialize(current_)) {
+            const auto* volume = speakerVolumeSetting(setting.key);
+            if (volume || setting.key.starts_with("Gyro") || setting.key == "DebugLogging" ||
+                setting.key == "KeepLogHistory" || setting.key == "RadioOutput") {
+                std::size_t rootEnd=text.size();
+                for (std::size_t pos=0;pos<text.size();) {
+                    const auto end=text.find('\n',pos);
+                    auto line=std::string_view(text).substr(pos,end==std::string::npos?text.size()-pos:end-pos);
+                    const bool hasBom=pos==0 && line.starts_with("\xEF\xBB\xBF");
+                    if(hasBom) line.remove_prefix(3);
+                    if(edgeTrim(line).starts_with("[")) {rootEnd=pos+(hasBom?3:0);break;}
+                    if(end==std::string::npos) break;
+                    pos=end+1;
+                }
+                auto root=text.substr(0,rootEnd);
+                const auto tail=text.substr(rootEnd);
+                const std::string bom=root.starts_with("\xEF\xBB\xBF")?root.substr(0,3):std::string{};
+                if(!bom.empty()) root.erase(0,3);
+                // Keep these settings outside custom weapon tables, including on upgrades.
+                std::size_t insertAfter = std::string::npos;
+                bool found=false;
+                for(std::size_t pos=0;pos<root.size();) {
+                    const auto end=root.find('\n',pos), next=end==std::string::npos?root.size():end+1;
+                    const auto line = std::string_view(root).substr(pos, next-pos);
+                    if ((volume && lineHasKey(line, volume->insertAfter)) ||
+                        (setting.key == "KeepLogHistory" && lineHasKey(line, "DebugLogging")) ||
+                        (setting.key == "RadioOutput" && lineHasKey(line, "SpeakerComms")))
+                        insertAfter = next;
+                    if(lineHasKey(line,setting.key)) {
+                        if(found) {root.erase(pos,next-pos);continue;}
+                        found=true;
+                    }
+                    pos=next;
+                }
+                if(!updateExistingKey(root,setting.key,setting.value)) {
+                    if(!root.empty() && root.back()!='\n') root+=newline;
+                    const auto entry = std::string(setting.key) + " = " + setting.value + newline;
+                    if (insertAfter != std::string::npos && insertAfter > 0 && root[insertAfter - 1] == '\n')
+                        root.insert(insertAfter, entry);
+                    else
+                        root += entry;
+                }
+                text=bom+root+tail;
+                continue;
+            }
             if (
                 !updateExistingKey(
                     text,
@@ -764,6 +849,80 @@ namespace sds
             text);
     }
 
+    bool SettingsService::saveEdgeMappings(const EdgeMappingConfig& mappings)
+    {
+        if(mappings.invalidMask) return false;
+        for(const auto& b:mappings.bindings) if(!edgeBindingValid(b)) return false;
+        // Only touch root-level Edge keys. Preserve nested tables verbatim.
+        std::error_code ec;
+        const bool exists=std::filesystem::exists(configPath_,ec);
+        if(ec) return false;
+        std::string text;
+        if(exists) {
+            std::ifstream in(configPath_,std::ios::binary);
+            if(!in) return false;
+            std::ostringstream buffer; buffer<<in.rdbuf();
+            if(in.bad()) return false;
+            text=buffer.str();
+        }
+        std::string bom;
+        if(text.starts_with("\xEF\xBB\xBF")) {bom=text.substr(0,3);text.erase(0,3);}
+        const std::string newline=text.find("\r\n")!=std::string::npos?"\r\n":"\n";
+        std::size_t rootEnd=text.size();
+        for(std::size_t pos=0;pos<text.size();) {
+            const auto end=text.find('\n',pos);
+            const auto line=edgeTrim(std::string_view(text).substr(pos,end==std::string::npos?text.size()-pos:end-pos));
+            if(line.starts_with("[")) {rootEnd=pos;break;}
+            if(end==std::string::npos) break;
+            pos=end+1;
+        }
+        auto root=text.substr(0,rootEnd);
+        const auto tail=text.substr(rootEnd);
+        const auto upsert=[&](std::string_view key,std::string value) {
+            bool seen=false;
+            for(std::size_t pos=0;pos<root.size();) {
+                const auto end=root.find('\n',pos);
+                const auto next=end==std::string::npos?root.size():end+1;
+                if(lineHasKey(std::string_view(root).substr(pos,next-pos),key)) {
+                    if(seen) {root.erase(pos,next-pos);continue;}
+                    seen=true;
+                }
+                pos=next;
+            }
+            if(!updateExistingKey(root,key,value)) {
+                if(!root.empty() && root.back()!='\n') root+=newline;
+                root+=std::string(key)+" = "+value+newline;
+            }
+        };
+        upsert("EdgeMappingsEnabled",boolText(mappings.enabled));
+        for(std::size_t i=0;i<kEdgeBindingKeys.size();++i)
+            upsert(kEdgeBindingKeys[i],quote(edgeBindingText(mappings.bindings[i])));
+        const auto result=bom+root+tail;
+        // Verify the exact serialized values before replacing the deployed TOML.
+        const auto verified=parseEdgeMappingConfig(result);
+        if(verified.enabled!=mappings.enabled || verified.invalidMask) return false;
+        for(std::size_t i=0;i<verified.bindings.size();++i)
+            if(edgeBindingText(verified.bindings[i])!=edgeBindingText(mappings.bindings[i])) return false;
+        auto temp=configPath_;temp += ".edge-tmp";
+        // Do not overwrite a pre-existing staging file or directory.
+        if(std::filesystem::exists(temp,ec) || ec) return false;
+        if(temp.has_parent_path()) {
+            std::filesystem::create_directories(temp.parent_path(),ec);
+            if(ec) return false;
+        }
+        {
+            std::ofstream out(temp,std::ios::binary|std::ios::trunc);
+            if(!out) return false;
+            out.write(result.data(),static_cast<std::streamsize>(result.size()));
+            out.flush(); out.close();
+            if(!out) {std::filesystem::remove(temp,ec);return false;}
+        }
+        std::filesystem::rename(temp,configPath_,ec);
+        if(ec) {std::filesystem::remove(temp,ec);return false;}
+        current_.edgeMappings=verified;
+        return true;
+    }
+
     void SettingsService::resetToDefaults()
     {
         const Config defaults{};
@@ -774,7 +933,11 @@ namespace sds
             restartRequired_ = true;
         }
 
+        // Global settings reset deliberately preserves independent Edge mappings.
+        const auto edgeMappings = current_.edgeMappings;
         current_ = defaults;
+        current_.radioOutput = resolvedRadioOutput(current_);
+        current_.edgeMappings = edgeMappings;
     }
 
     void SettingsService::resetTouchpadBindingsToDefaults()
@@ -797,10 +960,29 @@ namespace sds
         return current_;
     }
 
+    VoiceOutputChoice SettingsService::voiceOutput() const noexcept
+    {
+        // Display the preference even while the master or KB/M has muted the pad.
+        return resolvedSlateOutput(current_);
+    }
+
+    void SettingsService::setVoiceOutput(VoiceOutputChoice choice) noexcept
+    {
+        if (choice == VoiceOutputChoice::NormalSpeakers) {
+            // Keep the last controller mode for users who edit SpeakerComms in TOML.
+            current_.speakerComms = false;
+            return;
+        }
+        current_.speakerOutputMode = choice == VoiceOutputChoice::ControllerOnly
+            ? SpeakerOutputMode::ControllerOnly : SpeakerOutputMode::Both;
+        current_.speakerComms = true;
+    }
+
     bool SettingsService::setBool(
         std::string_view key,
         bool value)
     {
+        if (setGyroBool(current_.gyro,key,value)) return true;
         if (key == "DualSenseReconnectFix") {
             if (
                 current_.operatingMode ==
@@ -811,6 +993,15 @@ namespace sds
                 current_.dualSenseReconnectFix = value;
             }
 
+            return true;
+        }
+
+        if (key == "TriggersAutoDisableKeyboardMouse") {
+            current_.triggersAutoDisableKeyboardMouse = value;
+            return true;
+        }
+        if (key == "HapticsAutoMuteKeyboardMouse") {
+            current_.hapticsAutoMuteKeyboardMouse = value;
             return true;
         }
 
@@ -917,6 +1108,11 @@ namespace sds
             return true;
         }
 
+        if (key == "SpeakerAutoMuteKeyboardMouse") {
+            current_.speakerAutoMuteKeyboardMouse = value;
+            return true;
+        }
+
         if (key == "SpeakerComms") {
             current_.speakerComms = value;
             return true;
@@ -990,6 +1186,10 @@ namespace sds
             current_.debugLogging = value;
             return true;
         }
+        if (key == "KeepLogHistory") {
+            current_.keepLogHistory = value;
+            return true;
+        }
 
         return false;
     }
@@ -998,6 +1198,7 @@ namespace sds
         std::string_view key,
         float value)
     {
+        if (key.starts_with("Gyro")) return setGyroFloat(current_.gyro,key,value);
         if (key == "TriggerStrength") {
             current_.triggerStrength =
                 std::clamp(value, 0.0F, 1.0F);
@@ -1106,26 +1307,9 @@ namespace sds
             return true;
         }
 
-        if (key == "SpeakerVolume") {
-            current_.speakerVolume =
-                std::clamp(value, 0.0F, 1.0F);
-            return true;
-        }
-
-        if (key == "SpeakerWeaponsVolume") {
-            current_.speakerWeaponsVolume =
-                std::clamp(value, 0.0F, 1.0F);
-            return true;
-        }
-
-        if (key == "SpeakerBoostpackVolume") {
-            current_.speakerBoostpackVolume =
-                std::clamp(value, 0.0F, 1.0F);
-            return true;
-        }
-        if (key == "SpeakerLandVehicleVolume") {
-            current_.speakerLandVehicleVolume =
-                std::clamp(value, 0.0F, 1.0F);
+        if (const auto* volume = speakerVolumeSetting(key)) {
+            if (!std::isfinite(value)) return false;
+            current_.*(volume->field) = std::clamp(value, 0.0F, 1.0F);
             return true;
         }
 
@@ -1146,6 +1330,7 @@ namespace sds
         std::string_view value)
     {
         value = trimQuotes(value);
+        if (key.starts_with("Gyro")) return setGyroString(current_.gyro,key,value);
 
         if (key == "OperatingMode") {
             OperatingMode mode{};
@@ -1179,6 +1364,13 @@ namespace sds
             ShipEngineHapticsMode mode{};
             if (!parseShipEngineHapticsMode(value, mode)) return false;
             current_.shipEngineHapticsMode = mode;
+            return true;
+        }
+
+        if (key == "RadioOutput") {
+            const auto choice = parseVoiceOutputChoice(value);
+            if (!choice) return false;
+            setRadioOutput(*choice);
             return true;
         }
 
@@ -1255,6 +1447,6 @@ namespace sds
     bool SettingsService::restartRequired()
         const noexcept
     {
-        return restartRequired_;
+        return restartRequired_ || current_.keepLogHistory != startupLogHistory_;
     }
 }

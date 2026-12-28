@@ -1,6 +1,8 @@
 #pragma once
 
+#include <StarfieldDualSense/ShipSpeakerAudio.h>
 #include <StarfieldDualSense/ShipWeaponSemanticCatalog.h>
+#include <StarfieldDualSense/WeaponSpeakerWemDecode.h>
 #include <StarfieldDualSense/WwiseResolvedMediaExtractor.h>
 #include <StarfieldDualSense/WwiseWemStructureProbe.h>
 
@@ -144,6 +146,8 @@ namespace sds
         WwiseResolverPrepareResult prepare(bool debugLogging);
         [[nodiscard]] bool prepared() const noexcept;
         [[nodiscard]] ShipWeaponSemanticCatalog shipWeaponSemanticCatalog() const;
+        [[nodiscard]] ShipSpeakerBank prepareShipSpeakerAudio(
+            decltype(&decodeWeaponSpeakerWemToSpeakerPcm) decoder = &decodeWeaponSpeakerWemToSpeakerPcm) const;
         [[nodiscard]] std::vector<std::uint32_t> musicSelectionReconTargetEvents() const;
         [[nodiscard]] WwiseObservedEventResolutionRecord resolveSelectedMusicMedia(
             std::uint32_t eventId,

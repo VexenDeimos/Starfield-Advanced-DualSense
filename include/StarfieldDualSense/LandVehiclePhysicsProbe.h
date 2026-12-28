@@ -50,6 +50,9 @@ namespace sds
         static constexpr float kImpactRecoveryMinDelta = 4.0F;
         static constexpr float kImpactRecoveryPeakFraction = 0.35F;
         static constexpr float kImpactRecoveryPersistSlack = 1.5F;
+        // At the 100 ms vehicle poll interval, ignore a brief hover but
+        // discard an inconclusive boost after prolonged vertical rest.
+        static constexpr std::uint8_t kReboostRestSamples = 8;
 
         std::uint64_t _authorityEpoch{ 0 };
         bool _authorityActive{ false };
@@ -61,5 +64,7 @@ namespace sds
         float _touchdownRecoveryReferenceSpeed{ 0.0F };
         bool _previousVerticalSpeedValid{ false };
         bool _touchdownRecoveryPending{ false };
+        bool _checkingDescentBoost{ false };
+        std::uint8_t _reboostRestSamples{ 0 };
     };
 }

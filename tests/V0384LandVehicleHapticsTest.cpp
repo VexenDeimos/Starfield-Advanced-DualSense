@@ -134,9 +134,14 @@ int main()
         .gain = 0.95F,
         .when = t0,
     });
+    const auto reducedGunWave = sds::synthesizeHapticEffect({
+        .kind = sds::HapticEffectKind::LandVehicleGunRecoil,
+        .gain = 0.5F,
+        .when = t0,
+    });
     const auto gunWave = sds::synthesizeHapticEffect({
         .kind = sds::HapticEffectKind::LandVehicleGunRecoil,
-        .gain = 0.72F,
+        .gain = 1.00F,
         .when = t0,
     });
     const auto rifleWave = sds::synthesizeHapticEffect({
@@ -152,15 +157,21 @@ int main()
 
     check(boostWave.size() == 4320u, "REV-8 boost kick is exactly 90 ms at 48 kHz");
     check(touchdownWave.size() == 5280u, "REV-8 touchdown thump is exactly 110 ms at 48 kHz");
-    check(gunWave.size() == 3120u, "REV-8 mounted-gun recoil is exactly 65 ms at 48 kHz");
+    check(gunWave.size() == 4800u, "mounted-gun recoil is exactly 100 ms at 48 kHz");
     check(waveformSafe(boostWave) && waveformSafe(touchdownWave) && waveformSafe(gunWave),
         "REV-8 finite waveforms keep reserved channels silent, stay bounded, and end at exact zero");
+    check(energy(gunWave) > 3.9 * energy(reducedGunWave) && energy(gunWave) < 4.1 * energy(reducedGunWave),
+        "mounted-gun waveform retains linear amplitude scaling at default gain");
+    check(std::all_of(gunWave.begin(), gunWave.end(), [](const auto& f) { return std::abs(f[2]) < 1.0F && std::abs(f[3]) < 1.0F; }),
+        "default mounted-gun waveform has no hard clipping");
+    check(energy(gunWave) > 2.5 * 120.72,
+        "mounted-gun waveform energy exceeds Tuning 1 measured reference by 2.5x");
     check(energy(gunWave) > energy(rifleWave),
         "REV-8 mounted-gun recoil carries more tactile energy than representative on-foot rifle recoil");
-    check(energy(gunWave) < energy(shipCannonWave),
-        "REV-8 mounted-gun recoil stays lighter than accepted ship ballistic cannon recoil");
-    check(energy(touchdownWave) > energy(boostWave) && energy(touchdownWave) > energy(gunWave),
-        "hard REV-8 touchdown is the strongest authored land-vehicle finite effect");
+    check(energy(gunWave) > energy(shipCannonWave),
+        "stronger mounted-gun waveform exceeds representative ship cannon energy");
+    check(energy(touchdownWave) > energy(boostWave),
+        "hard REV-8 touchdown remains stronger than boost");
 
     {
         sds::HapticMixer mixer;
@@ -229,8 +240,8 @@ int main()
         "trusted gun semantic is consumed");
     check(backend->commands.size() == beforeGun + 1u &&
           backend->commands.back().kind == sds::HapticEffectKind::LandVehicleGunRecoil &&
-          std::abs(backend->commands.back().gain - 0.72F) < 0.01F,
-        "one confirmed mounted-gun shot emits exactly one 0.72 recoil kick");
+          std::abs(backend->commands.back().gain - 1.00F) < 0.01F,
+        "one confirmed mounted-gun shot emits exactly one 1.00 recoil kick");
 
     const auto beforeSoftTouchdown = backend->commands.size();
     check(manager.handle(event(sds::GameEventType::LandVehicleTouchdown, t0 + 40ms, 5.0F)),
@@ -243,8 +254,8 @@ int main()
     check(manager.handle(event(sds::GameEventType::LandVehicleTouchdown, t0 + 50ms, 25.0F)),
         "hard physics touchdown is consumed");
     const float hardTouchdownGain = backend->commands.back().gain;
-    check(hardTouchdownGain > softTouchdownGain && hardTouchdownGain > 0.78F && hardTouchdownGain > 0.72F,
-        "touchdown gain scales monotonically and hard landings outrank boost and gun gain");
+    check(hardTouchdownGain > softTouchdownGain && hardTouchdownGain > 0.78F,
+        "touchdown gain scales monotonically and hard landings outrank boost gain");
 
     const auto beforeBlocked = backend->commands.size();
     check(manager.handle(menuEvent(sds::GameEventType::MenuOpened, "DataMenu", t0 + 60ms)),

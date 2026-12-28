@@ -34,10 +34,15 @@ for match in manager_handoff_matches:
         manager_handoff_guarded = True
         break
 
+build = (root / "xmake.lua").read_text(encoding="utf-8")
+versions = re.findall(r'^\s*set_version\("([0-9]+\.[0-9]+\.[0-9]+)"\)', build, re.M)
+steady = usb.split("bool writeCurrentOutput()", 1)[1].split("\n    }", 1)[0]
+
 checks = [
     (
-        "runtime is v0.6.3",
-        'kVersion = "0.6.3"' in plugin,
+        "runtime, project and SFSE plugin declare the same version",
+        len(versions) == 2 and versions[0] == versions[1]
+        and f'kVersion = "{versions[0]}"' in plugin,
     ),
     (
         "transport handoff hook remains interface safe",
@@ -73,7 +78,11 @@ checks = [
     ),
     (
         "ordinary USB steady output remains present",
-        'return writeReport(report, "steady");' in usb,
+        'auto report = buildUsbOutputReport(output);' in steady
+        and 'const bool ok = writeReport(report, "steady");' in steady
+        and 'return ok;' in steady
+        and steady.index("serviceHidOwnershipRefresh();") < steady.index("buildUsbOutputReport(output)")
+        < steady.index('writeReport(report, "steady")') < steady.index("return ok;"),
     ),
     (
         "larger HID output reports are zero padded",
@@ -110,10 +119,10 @@ for label, ok in checks:
 
 if failed:
     print()
-    print("FAILED v0.6.3 transport checks:")
+    print("FAILED transport checks:")
     for label in failed:
         print(" -", label)
     sys.exit(1)
 
 print()
-print("PASS v0.6.3 transport lifecycle contract")
+print("PASS USB and Bluetooth transport lifecycle contract")

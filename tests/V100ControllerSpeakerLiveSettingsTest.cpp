@@ -36,6 +36,7 @@ namespace
         int starts{ 0 };
         int stops{ 0 };
         int clears{ 0 };
+        std::vector<sds::SpeakerCategory> categoryClears{};
         int preparedSubmissions{ 0 };
         int persistentSubmissions{ 0 };
         bool activeState{ false };
@@ -64,6 +65,11 @@ namespace
             ++clears;
         }
 
+        void clearCategory(sds::SpeakerCategory category) noexcept override
+        {
+            categoryClears.push_back(category);
+        }
+
         void setSpeakerVolume(float volume) noexcept override
         {
             masterVolumes.push_back(volume);
@@ -80,7 +86,7 @@ namespace
                 return false;
             }
             ++preparedSubmissions;
-            preparedGains.push_back(pcm.gain);
+            preparedGains.push_back(pcm.gain * pcm.level.value());
             return true;
         }
 
@@ -95,7 +101,7 @@ namespace
                 return false;
             }
             ++persistentSubmissions;
-            persistentGains.push_back(voice.gainScale);
+            persistentGains.push_back(voice.gainScale * voice.level.value());
             return true;
         }
 
@@ -193,10 +199,10 @@ int main()
     check(manager.submitCaptured(prepared(0.8F), sds::SpeakerCategory::Weapons, identity, false),
         "weapon submission remains enabled after live volume change");
     check(raw->preparedSubmissions == 2 && near(raw->preparedGains.at(0), 0.2F) && near(raw->preparedGains.at(1), 0.4F),
-        "weapon volume change affects only later submission gain");
+        "recorded submission levels reflect the slider at each submission");
 
     const int stopsBeforeCategoryToggle = raw->stops;
-    const int clearsBeforeCategoryToggle = raw->clears;
+    const auto clearsBeforeCategoryToggle = raw->categoryClears.size();
     live.speakerWeapons = false;
     manager.applyLiveSettings(live);
     check(!manager.categoryEnabled(sds::SpeakerCategory::Weapons), "SpeakerWeapons live gate closes");
@@ -204,19 +210,19 @@ int main()
         "disabled weapon category rejects new submission");
     check(raw->preparedSubmissions == 2, "category disable does not submit new audio");
     check(raw->stops == stopsBeforeCategoryToggle, "category disable does not stop active speaker backend");
-    check(raw->clears == clearsBeforeCategoryToggle, "category disable does not hard-clear active speaker audio");
+    check(raw->categoryClears.size() == clearsBeforeCategoryToggle + 1 && raw->categoryClears.back() == sds::SpeakerCategory::Weapons, "category disable clears only weapon audio");
 
     live.speakerWeapons = true;
     live.outputMode = sds::SpeakerOutputMode::ControllerOnly;
     manager.applyLiveSettings(live);
     check(manager.outputMode() == sds::SpeakerOutputMode::ControllerOnly,
         "SpeakerOutputMode publishes live value for future routing");
-    check(raw->clears == clearsBeforeCategoryToggle + 1,
-        "SpeakerOutputMode change hard-clears current speaker playback once");
+    check(raw->categoryClears.size() == clearsBeforeCategoryToggle + 2 && raw->categoryClears.back() == sds::SpeakerCategory::Comms,
+        "SpeakerOutputMode change clears only Comms playback");
     check(raw->stops == stopsBeforeCategoryToggle,
         "SpeakerOutputMode change does not stop the speaker backend");
 
-    const int clearsBeforeCommsDisable = raw->clears;
+    const auto clearsBeforeCommsDisable = raw->categoryClears.size();
 
     live.speakerComms = false;
     manager.applyLiveSettings(live);
@@ -226,8 +232,8 @@ int main()
         "SpeakerComms OFF closes Comms admission immediately");
 
     check(
-        raw->clears == clearsBeforeCommsDisable + 1,
-        "SpeakerComms OFF hard-clears current controller playback once");
+        raw->categoryClears.size() == clearsBeforeCommsDisable + 1 && raw->categoryClears.back() == sds::SpeakerCategory::Comms,
+        "SpeakerComms OFF clears only Comms playback");
 
     check(
         raw->stops == stopsBeforeCategoryToggle,
@@ -249,10 +255,10 @@ int main()
         "SpeakerComms ON reopens Comms admission");
 
     check(
-        raw->clears == clearsBeforeCommsDisable + 1,
+        raw->categoryClears.size() == clearsBeforeCommsDisable + 1 && raw->categoryClears.back() == sds::SpeakerCategory::Comms,
         "SpeakerComms ON does not clear playback again");
 
-    const int clearsBeforeLanguageChange = raw->clears;
+    const auto clearsBeforeLanguageChange = raw->categoryClears.size();
 
     live.speakerVoiceLanguage =
         sds::SpeakerVoiceLanguage::Spanish;
@@ -265,8 +271,10 @@ int main()
         "SpeakerVoiceLanguage publishes live Spanish selection");
 
     check(
-        raw->clears == clearsBeforeLanguageChange + 1,
-        "SpeakerVoiceLanguage change clears stale controller voice once");
+        raw->categoryClears.size() == clearsBeforeLanguageChange + 2 &&
+        raw->categoryClears[clearsBeforeLanguageChange] == sds::SpeakerCategory::Comms &&
+        raw->categoryClears.back() == sds::SpeakerCategory::Radio,
+        "SpeakerVoiceLanguage change clears both voice categories once");
 
     const int submissionsBeforeMasterOff = raw->preparedSubmissions;
     live.controllerSpeaker = false;
@@ -371,6 +379,28 @@ int main()
         "speaker hard clear keeps shared transport active");
     check(invalidations == 1 && invalidationReason == sds::SpeakerPersistentInvalidationReason::BackendStop,
         "speaker hard clear invalidates persistent speaker playback exactly once");
+
+    auto menuPcm = prepared(0.4F);
+    menuPcm.category = sds::SpeakerCategory::Menu;
+    auto commsPcm = prepared(0.6F);
+    commsPcm.category = sds::SpeakerCategory::Comms;
+    check(transport->enqueuePreparedPcm(menuPcm) && transport->enqueuePreparedPcm(commsPcm),
+        "USB category fixture queues menu and Comms PCM");
+    sds::PersistentPreparedSpeakerPcm weaponLoop{};
+    weaponLoop.owner = 0x5E03u;
+    weaponLoop.pcm = persistentPcm;
+    weaponLoop.category = sds::SpeakerCategory::Weapons;
+    check(transport->setPersistentPreparedPcm(std::move(weaponLoop)) &&
+        transport->testApplyPendingPersistentUpdate(), "USB category fixture starts persistent weapon");
+    speakerClient.clearCategory(sds::SpeakerCategory::Menu);
+    check(transport->testPersistentOwner() == 0x5E03u && invalidations == 1,
+        "USB Menu OFF preserves weapon owner and does not invalidate it");
+    speakerClient.clearCategory(sds::SpeakerCategory::Weapons);
+    check(transport->testPersistentOwner() == 0u && invalidations == 2 && !transport->testSpeakerStateEmpty(),
+        "USB Weapons OFF removes persistent owner and preserves queued Comms");
+    speakerClient.clearCategory(sds::SpeakerCategory::Comms);
+    check(transport->testSpeakerStateEmpty() && transport->hapticsClientStarted() &&
+        transport->speakerClientStarted(), "USB Comms OFF removes remaining PCM without stopping either client");
 
     if (g_failures != 0) {
         std::cerr << "FAILURES " << g_failures << '\n';

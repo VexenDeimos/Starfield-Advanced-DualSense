@@ -31,6 +31,13 @@ void sds::DualSenseAudioSpeakerClient::clearPlayback() noexcept
     }
 }
 
+void sds::DualSenseAudioSpeakerClient::clearCategory(SpeakerCategory category) noexcept
+{
+    if (_transport) {
+        _transport->clearSpeakerCategory(category);
+    }
+}
+
 void sds::DualSenseAudioSpeakerClient::setSpeakerVolume(float volume) noexcept
 {
     if (_transport) {

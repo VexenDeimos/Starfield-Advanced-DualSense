@@ -395,7 +395,7 @@ bool sds::WeaponSpeakerPlayback::submitGroup(
     try {
         accepted = _submit(
             selected.pcm,
-            group.profile->weaponIdentity,
+            WeaponSpeakerSource{group.profile->weaponIdentity, _customWeaponMappingActive},
             group.cue->action,
             group.cue->mediaEventId,
             selected.mediaId,
@@ -500,11 +500,12 @@ bool sds::WeaponSpeakerPlayback::startSustained(
         return false;
     }
 
+    const WeaponSpeakerSource source{_activeProfile->weaponIdentity, _customWeaponMappingActive};
     bool persistentAccepted = false;
     try {
         const auto& firstLoop = prepared.loopVariants.front();
         persistentAccepted = _persistentStart(
-            std::move(voice), _activeProfile->weaponIdentity, catalog.startWwiseEventId,
+            std::move(voice), source, catalog.startWwiseEventId,
             firstLoop.mediaId, firstLoop.variant);
     } catch (...) {
         persistentAccepted = false;
@@ -535,7 +536,7 @@ bool sds::WeaponSpeakerPlayback::startSustained(
         bool transientAccepted = false;
         try {
             transientAccepted = _submit(
-                transient.pcm, _activeProfile->weaponIdentity, "sustained-start",
+                transient.pcm, source, "sustained-start",
                 catalog.startWwiseEventId, transient.mediaId, transient.variant);
         } catch (...) {
             transientAccepted = false;
@@ -613,7 +614,8 @@ bool sds::WeaponSpeakerPlayback::stopSustainedWwise(
             bool transientAccepted = false;
             try {
                 transientAccepted = _submit(
-                    transient.pcm, _activeProfile->weaponIdentity, "sustained-stop",
+                    transient.pcm, WeaponSpeakerSource{_activeProfile->weaponIdentity, _customWeaponMappingActive},
+                    "sustained-stop",
                     catalog.stopWwiseEventId, transient.mediaId, transient.variant);
             } catch (...) {
                 transientAccepted = false;

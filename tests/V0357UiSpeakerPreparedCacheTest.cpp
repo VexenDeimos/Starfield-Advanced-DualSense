@@ -28,10 +28,12 @@ sds::PreparedSpeakerPcm tiny(float marker)
 
 int main()
 {
-    constexpr std::array<std::pair<std::uint32_t, std::string_view>, 10> legacyExpected{{
+    constexpr std::array<std::pair<std::uint32_t, std::string_view>, 12> uiExpected{{
         { 0x05234A32u, "UIMenuGeneralFocus" },
         { 0x5C8034FCu, "UIMenuGeneralOK" },
         { 0x7956E9B0u, "UIMenuGeneralCancel" },
+        { 0x297426A6u, "UIMenuDashboardOpen" },
+        { 0x42BF2272u, "UIMenuDashboardClose" },
         { 0x12D8B183u, "UIMenuMonocleOpen" },
         { 0x1F770B61u, "UIMenuMonocleClose" },
         { 0xF488F841u, "UIMenuSkillsSkillFocus" },
@@ -42,20 +44,25 @@ int main()
     }};
 
     const auto catalog = sds::uiSpeakerCueDefinitions();
-    require(catalog.size() == 41u, "production speaker catalog contains 41 proven cues");
-    for (std::size_t i = 0; i < legacyExpected.size(); ++i) {
-        require(catalog[i].eventId == legacyExpected[i].first, "legacy UI cue preserves approved event order");
-        require(catalog[i].expectedEventName == legacyExpected[i].second, "legacy UI cue preserves exact Wwise event name");
-        require(catalog[i].requiredGameObjectId == 0x3u, "legacy UI cue still requires game object 0x3");
-        require(catalog[i].category == sds::SpeakerCategory::ScannerUI, "legacy UI cue remains ScannerUI");
+    require(catalog.size() == 43u, "production speaker catalog contains 43 proven cues");
+    for (std::size_t i = 0; i < uiExpected.size(); ++i) {
+        require(catalog[i].eventId == uiExpected[i].first, "UI cue preserves approved event order");
+        require(catalog[i].expectedEventName == uiExpected[i].second, "UI cue preserves exact Wwise event name");
+        require(catalog[i].requiredGameObjectId == 0x3u, "UI cue still requires game object 0x3");
+        const auto id = uiExpected[i].first;
+        const auto expectedCategory = (id == 0x12D8B183u || id == 0x1F770B61u)
+            ? sds::SpeakerCategory::ScannerUI : sds::SpeakerCategory::Menu;
+        require(catalog[i].category == expectedCategory, "scanner and menu sounds have independent categories");
     }
 
+    std::size_t menu = 0u;
     std::size_t scanner = 0u;
     std::size_t digipick = 0u;
     std::size_t crafting = 0u;
     std::size_t comms = 0u;
     for (const auto& def : catalog) {
-        if (def.category == sds::SpeakerCategory::ScannerUI ||
+        if (def.category == sds::SpeakerCategory::Menu ||
+            def.category == sds::SpeakerCategory::ScannerUI ||
             def.eventId == 0x16C4E58Fu) {
             require(def.requiredGameObjectId == 0x3u,
                 "cue with runtime-proven game object keeps required object 0x3");
@@ -64,6 +71,9 @@ int main()
                 "cue without proven fixed game object remains unrestricted");
         }
         switch (def.category) {
+        case sds::SpeakerCategory::Menu:
+            ++menu;
+            break;
         case sds::SpeakerCategory::ScannerUI:
             ++scanner;
             break;
@@ -73,14 +83,14 @@ int main()
         case sds::SpeakerCategory::Crafting:
             ++crafting;
             break;
-        case sds::SpeakerCategory::Comms:
+        case sds::SpeakerCategory::Radio:
             ++comms;
             break;
         default:
             require(false, "production speaker catalog contains only approved controller-speaker categories");
         }
     }
-    require(scanner == 10u && digipick == 11u && crafting == 19u && comms == 1u,
+    require(menu == 10u && scanner == 2u && digipick == 11u && crafting == 19u && comms == 1u,
         "catalog category counts match runtime-proven scope");
     require(sds::findUiSpeakerCueDefinition(0xFFE19CA3u)->category == sds::SpeakerCategory::Digipick,
         "Digipick Select Shape is promoted as Digipick");
@@ -93,7 +103,7 @@ int main()
         commsStatic &&
             commsStatic->expectedEventName == "VOC_SFX_ShipComms_Static" &&
             commsStatic->requiredGameObjectId == 0u &&
-            commsStatic->category == sds::SpeakerCategory::Comms,
+            commsStatic->category == sds::SpeakerCategory::Radio,
         "ship comms static is promoted as exact Comms event without fixed runtime game object");
 
     require(!sds::isPromotedUiSpeakerEvent(0x06D80D5Eu), "UIItemFocus remains unpromoted");
@@ -106,7 +116,7 @@ int main()
         .pcm = tiny(0.2F),
     };
     require(cache.publish(focus), "legacy single-media UI cue still publishes");
-    require(cache.find(0x05234A32u) != nullptr, "published legacy UI cue is atomically readable");
+    require(cache.find(0x05234A32u) != nullptr, "published UI cue is atomically readable");
 
     sds::PreparedUiSpeakerCue rotate{
         .eventId = 0x0A9F7EB0u,
@@ -135,8 +145,8 @@ int main()
     require(preparedCommsStatic && preparedCommsStatic->variants.size() == 3u,
         "three ship comms static variants are retained atomically");
 
-    require(cache.stats().readyCues == 3u && cache.stats().catalogCues == 41u,
-        "speaker cache readiness counts current 41-cue catalog");
+    require(cache.stats().readyCues == 3u && cache.stats().catalogCues == 43u,
+        "speaker cache readiness counts current 43-cue catalog");
 
     focus.eventName = "WrongName";
     require(!cache.publish(focus), "event-name mismatch is rejected");

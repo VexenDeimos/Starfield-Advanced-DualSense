@@ -153,15 +153,20 @@ namespace
         std::vector<PersistentStart> starts;
         std::vector<PersistentClear> clears;
         std::vector<std::string> logs;
+        bool expectCustom = false;
 
         sds::WeaponSpeakerPlayback playback(
-            [&](const sds::PreparedSpeakerPcm&, std::string_view, std::string_view action,
+            [&](const sds::PreparedSpeakerPcm&, sds::WeaponSpeakerSource source, std::string_view action,
                 std::uint32_t eventId, std::uint32_t, std::uint8_t) {
+                require(source.weaponIdentity == weapon && source.custom == expectCustom,
+                    "sustained start and stop transients follow the equipped weapon's volume group");
                 finite.push_back({ std::string(action), eventId });
                 return true;
             },
-            [&](sds::PersistentPreparedSpeakerPcm voice, std::string_view, std::uint32_t eventId,
+            [&](sds::PersistentPreparedSpeakerPcm voice, sds::WeaponSpeakerSource source, std::uint32_t eventId,
                 std::uint32_t mediaId, std::uint8_t variant) {
+                require(source.weaponIdentity == weapon && source.custom == expectCustom,
+                    "sustained loop follows the equipped weapon's volume group");
                 const auto* primary = voice.layers.empty() ? voice.pcm.get() : voice.layers.front().pcm.get();
                 starts.push_back({ voice.owner, primary, eventId, mediaId, variant });
                 return true;
@@ -268,6 +273,23 @@ namespace
         require(clears.size() == clearCount, "EndpointInvalidated revokes without second backend clear");
         require(hasLog(logs, "reason=endpoint-invalidated"), "endpoint invalidation diagnostic is bounded and typed");
 
+        const auto mapping = sds::configureCustomWeaponSpeakerProfiles(true,
+            "[[CustomWeapons]]\nEditorID = \"MOD_TestLoop\"\nSpeakerAudioProfile = \"" +
+            std::string(weapon) + "\"\n");
+        require(mapping.loaded == 1, "borrow a sustained speaker profile");
+        expectCustom = true;
+        require(playback.observeGameEvent(event(sds::GameEventType::WeaponEquipped, "MOD_TestLoop")),
+            "equip custom weapon using the same sustained profile");
+        const auto priorCount = finite.size();
+        const auto priorStarts = starts.size();
+        require(playback.observeWwise(post(startId)) && playback.observeWwise(post(stopId)),
+            "start and stop a custom mapped loop");
+        require(finite.size() == priorCount + 2 && starts.size() == priorStarts + 1 &&
+                starts.back().pcm == starts.front().pcm,
+            "custom and native weapons share cached PCM and submit separate starts and stops");
+        expectCustom = false;
+        require(playback.observeGameEvent(event(sds::GameEventType::WeaponEquipped, weapon)),
+            "return to native speaker profile");
         require(playback.observeWwise(post(startId)), "start before shutdown succeeds");
         clearCount = clears.size();
         require(playback.observeGameEvent(event(sds::GameEventType::Shutdown)), "Shutdown is handled");

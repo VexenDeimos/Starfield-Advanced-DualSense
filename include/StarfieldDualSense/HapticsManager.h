@@ -76,6 +76,8 @@ namespace sds
         [[nodiscard]] HapticContinuousState composeLandVehicleContinuousLocked() const noexcept;
         void clearLandVehicleProductionLocked() noexcept;
         void clearShipLaserLocked() noexcept;
+        [[nodiscard]] bool submitContinuous(
+            HapticContinuousState state, std::uint64_t transition) noexcept;
 
         Config _config{};
         std::atomic_bool _advancedHapticsEnabled{ true };
@@ -109,6 +111,10 @@ namespace sds
         std::uint64_t _landVehicleProductionEpoch{ 0 };
         std::chrono::steady_clock::time_point _nextLandVehicleDiagnosticLog{};
         bool _shipLaunchLandingRumbleActive{ false };
+        // A callback can finish composing a sample before a transition starts
+        // or ends, then deliver it after the new owner has taken over.
+        std::atomic<std::uint64_t> _shipTransition{ 0 };
+        std::mutex _continuousMutex;
         bool _shipLaserActive{ false };
         std::chrono::steady_clock::time_point _shipLaserLeaseDeadline{};
         bool _cutterHeartbeatEligible{ false };

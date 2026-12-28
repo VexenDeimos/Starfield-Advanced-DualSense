@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 
@@ -43,7 +44,7 @@ namespace
         std::string copy(value);
         char* end = nullptr;
         const float parsed = std::strtof(copy.c_str(), &end);
-        if (end == copy.c_str() || *end != '\0') {
+        if (end == copy.c_str() || *end != '\0' || !std::isfinite(parsed)) {
             return false;
         }
         out = std::clamp(parsed, 0.0F, maxValue);
@@ -111,9 +112,13 @@ namespace
 sds::Config sds::loadConfig(std::string_view text)
 {
     Config config = Config::defaults();
+    config.edgeMappings = parseEdgeMappingConfig(text);
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
     // The original dev-1 boolean is accepted as a migration fallback.
     // An explicit CreateButtonAction always wins, regardless of TOML order.
     bool hasExplicitCreateAction = false;
+    bool hasCustomVolume = false;
+    bool inRootTable = true;
 
     while (!text.empty()) {
         const auto newline = text.find('\n');
@@ -128,6 +133,7 @@ sds::Config sds::loadConfig(std::string_view text)
             continue;
         }
 
+        if (line.front() == '[') inRootTable = false;
         const auto equals = line.find('=');
         if (equals == std::string_view::npos) {
             continue;
@@ -136,12 +142,34 @@ sds::Config sds::loadConfig(std::string_view text)
         const auto key = trim(line.substr(0, equals));
         const auto value = trim(line.substr(equals + 1));
 
+        if (const auto* volume = speakerVolumeSetting(key)) {
+            if (inRootTable && parseFloat(value, config.*(volume->field)) &&
+                volume->field == &Config::speakerCustomWeaponsVolume) {
+                hasCustomVolume = true;
+            }
+            continue;
+        }
+        if (key.starts_with("Gyro")) {
+            if (!inRootTable) continue;
+            bool b{};
+            if (parseBool(value,b) && setGyroBool(config.gyro,key,b)) continue;
+            if (setGyroString(config.gyro,key,value)) continue;
+            const std::string copy(value);
+            char* end=nullptr;
+            const float v=std::strtof(copy.c_str(),&end);
+            if(end!=copy.c_str() && *end=='\0') (void)setGyroFloat(config.gyro,key,v);
+            continue;
+        }
         if (key == "AdaptiveTriggers") {
             parseBool(value, config.adaptiveTriggers);
+        } else if (key == "TriggersAutoDisableKeyboardMouse") {
+            parseBool(value, config.triggersAutoDisableKeyboardMouse);
         } else if (key == "TriggerStrength") {
             parseFloat(value, config.triggerStrength);
         } else if (key == "AdvancedHaptics") {
             parseBool(value, config.advancedHaptics);
+        } else if (key == "HapticsAutoMuteKeyboardMouse") {
+            parseBool(value, config.hapticsAutoMuteKeyboardMouse);
         } else if (key == "HapticStrength") {
             parseFloat(value, config.hapticStrength, sds::kHapticStrengthSettingMax);
         } else if (key == "BluetoothHapticStrength") {
@@ -224,16 +252,16 @@ sds::Config sds::loadConfig(std::string_view text)
             parseFloat(value, config.boostpackHapticsStrength, 3.0F);
         } else if (key == "SpeakerBoostpack") {
             parseBool(value, config.speakerBoostpack);
-        } else if (key == "SpeakerBoostpackVolume") {
-            parseFloat(value, config.speakerBoostpackVolume);
         } else if (key == "ControllerSpeaker") {
             parseBool(value, config.controllerSpeaker);
-        } else if (key == "SpeakerVolume") {
-            parseFloat(value, config.speakerVolume);
+        } else if (key == "SpeakerAutoMuteKeyboardMouse") {
+            parseBool(value, config.speakerAutoMuteKeyboardMouse);
         } else if (key == "SpeakerOutputMode") {
             parseSpeakerOutputMode(value, config.speakerOutputMode);
         } else if (key == "SpeakerComms") {
             parseBool(value, config.speakerComms);
+        } else if (inRootTable && key == "RadioOutput") {
+            if (const auto choice = parseVoiceOutputChoice(value)) config.radioOutput = *choice;
         } else if (key == "SpeakerVoiceLanguage") {
             parseSpeakerVoiceLanguage(value, config.speakerVoiceLanguage);
         } else if (key == "SpeakerScannerUI") {
@@ -244,16 +272,12 @@ sds::Config sds::loadConfig(std::string_view text)
             parseBool(value, config.speakerWeapons);
         } else if (key == "CustomWeaponSpeakerAudioEnabled") {
             parseBool(value, config.customWeaponSpeakerAudioEnabled);
-        } else if (key == "SpeakerWeaponsVolume") {
-            parseFloat(value, config.speakerWeaponsVolume);
         } else if (key == "SpeakerDigipick") {
             parseBool(value, config.speakerDigipick);
         } else if (key == "SpeakerCrafting") {
             parseBool(value, config.speakerCrafting);
         } else if (key == "SpeakerLandVehicle") {
             parseBool(value, config.speakerLandVehicle);
-        } else if (key == "SpeakerLandVehicleVolume") {
-            parseFloat(value, config.speakerLandVehicleVolume);
         } else if (key == "SpeakerShipSystems") {
             parseBool(value, config.speakerShipSystems);
         } else if (key == "Lightbar") {
@@ -295,9 +319,18 @@ sds::Config sds::loadConfig(std::string_view text)
             }
         } else if (key == "DebugLogging") {
             parseBool(value, config.debugLogging);
+        } else if (inRootTable && key == "KeepLogHistory") {
+            parseBool(value, config.keepLogHistory);
         }
     }
 
+    // Older TOMLs used SpeakerWeaponsVolume for both sound sources.
+    // Snapshot the shared value once, independent of key order.
+    if (!hasCustomVolume) config.speakerCustomWeaponsVolume = config.speakerWeaponsVolume;
+
+    // Snapshot the previous shared preference after reading both legacy keys.
+    // Later edits to Slate Output must leave the radio selection alone.
+    config.radioOutput = resolvedRadioOutput(config);
     return config;
 }
 
@@ -309,6 +342,7 @@ bool sds::speakerCategoryEnabled(const Config& config, SpeakerCategory category)
     }
     switch (category) {
     case SpeakerCategory::Comms: return config.speakerComms;
+    case SpeakerCategory::Radio: return resolvedRadioOutput(config) != VoiceOutputChoice::NormalSpeakers;
     case SpeakerCategory::ScannerUI: return config.speakerScannerUI;
     case SpeakerCategory::Menu: return config.speakerMenuSounds;
     case SpeakerCategory::Weapons: return config.speakerWeapons;

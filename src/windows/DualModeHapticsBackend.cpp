@@ -105,7 +105,7 @@ namespace
         case K::LandVehicleTouchdownThump:
             return { 255, 180, 100ms, "LandVehicleTouchdownThump" };
         case K::LandVehicleGunRecoil:
-            return { 175, 215, 60ms, "LandVehicleGunRecoil" };
+            return { 255, 255, 105ms, "LandVehicleGunRecoil" };
         }
 
         return { 160, 190, 60ms, "Unknown" };

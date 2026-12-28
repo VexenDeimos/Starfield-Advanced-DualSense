@@ -1,6 +1,7 @@
 #include <StarfieldDualSense/LandVehiclePhysicsProbe.h>
 
 #include <cmath>
+#include <initializer_list>
 #include <iostream>
 #include <string_view>
 
@@ -225,5 +226,126 @@ int main()
             reboostAscent.transition == sds::LandVehiclePhysicsTransition::Airborne,
         "fresh reboost remains airborne and cannot fabricate touchdown");
 
+    // Part 12. Reproduce the BT boost order and the logged velocity samples.
+    // Intermediate game frames are not present in the one-second summaries.
+    probe.reset();
+    (void)probe.observe(sample(true, 2, 0.0F, 0.0F));
+    expect(probe.armVerticalBoost(2) && probe.armVerticalBoost(2),
+        "two early thrust events can arm the same jump");
+    expect(probe.observe(sample(true, 2, 5.886F, 5.885F)).airborne,
+        "initial climb clears the airborne threshold");
+    expect(!probe.armVerticalBoost(1), "stale boost cannot change the current flight");
+    expect(probe.armVerticalBoost(2), "short boost near the apex is accepted");
+    const auto hover = probe.observe(sample(true, 2, 0.546F, 0.537F));
+    expect(hover.airborne && !hover.descending && !hover.touchdown,
+        "weak apex boost retains the jump without a midair thump");
+    const auto fall = probe.observe(sample(true, 2, 8.027F, -8.027F));
+    expect(fall.airborne && fall.descending && !fall.touchdown,
+        "descent after a short boost needs no second climb");
+    const auto land = probe.observe(sample(true, 2, 0.851F, -0.809F));
+    expect(land.touchdown && !land.airborne && land.impactVerticalSpeed == 8.027F,
+        "touchdown carries the measured peak descent speed");
+    expect(!probe.observe(sample(true, 2, 8.886F, -0.014F)).touchdown,
+        "the same landing cannot fire twice");
+    expect(!probe.observe(sample(true, 2, 8.0F, 6.0F)).airborne,
+        "the short boost leaves no arm for a later terrain rise");
+
+    probe.reset();
+    (void)probe.observe(sample(true, 10, 0.0F, 0.0F));
+    expect(probe.armVerticalBoost(10), "strong boost fixture arms");
+    (void)probe.observe(sample(true, 10, 9.0F, 9.0F));
+    expect(probe.armVerticalBoost(10), "second strong boost is accepted");
+    auto climb = probe.observe(sample(true, 10, 13.0F, 12.0F));
+    expect(climb.airborne && !climb.touchdown, "continued ascent stays airborne");
+    expect(!probe.observe(sample(true, 10, 0.5F, 0.1F)).touchdown,
+        "passing through zero near the apex is not contact");
+    (void)probe.observe(sample(true, 10, 9.0F, -9.0F));
+    expect(probe.observe(sample(true, 10, 0.1F, 0.0F)).touchdown,
+        "strong double boost still lands");
+
+    // Part 12A. A vertical boost during a fall can slow the rover without
+    // sending it back up. Only use the logged samples where available.
+    const auto beginFallingBoost = [&]() {
+        probe.reset();
+        (void)probe.observe(sample(true, 11, 0.0F, 0.0F));
+        if (!probe.armVerticalBoost(11)) return false;
+        (void)probe.observe(sample(true, 11, 6.56F, 6.56F));
+        const auto falling = probe.observe(sample(true, 11, 4.0F, -4.0F));
+        return falling.descending && probe.armVerticalBoost(11);
+    };
+    const auto vertical = [&](float vz) {
+        return probe.observe(sample(true, 11, std::fabs(vz), vz));
+    };
+    expect(beginFallingBoost(), "boost during confirmed descent is accepted");
+    const auto slowing = vertical(-6.956F);
+    expect(slowing.airborne && !slowing.touchdown, "a descent boost keeps the rover in flight");
+    const auto resumed = vertical(-10.944F);
+    expect(resumed.airborne && resumed.descending && !resumed.touchdown,
+        "two fresh samples of continued fall restore descent tracking");
+    expect(!vertical(-20.990F).touchdown, "peak fall speed alone is not impact");
+    expect(!vertical(-9.674F).touchdown, "velocity collapse still needs confirmation");
+    // The log records AIRBORNE at 15:27:00.450, so the exact rebound
+    // velocity is unknown. Use a representative rise above the threshold.
+    const auto impact = vertical(3.4F);
+    expect(impact.touchdown && !impact.airborne && impact.impactVerticalSpeed == 20.990F,
+        "suspension rebound confirms the landing instead of arming a second flight");
+    expect(!vertical(0.258F).touchdown && !vertical(0.0F).touchdown,
+        "suspension settle cannot replay the landing");
+    expect(!vertical(4.5F).airborne, "no boost remains armed after the rebound");
+
+    expect(beginFallingBoost(), "reversal fixture enters descent boost");
+    for (const auto vz : { -8.0F, -4.0F, -0.5F, 0.4F, 2.0F }) {
+        const auto braking = vertical(vz);
+        expect(braking.airborne && !braking.touchdown,
+            "slowing to a hover and reversing thrust cannot cause a landing");
+    }
+    const auto rising = vertical(4.0F);
+    expect(rising.airborne && !rising.descending && !rising.touchdown &&
+        rising.transition == sds::LandVehiclePhysicsTransition::Airborne,
+        "renewed climb starts a fresh ascent");
+    expect(!vertical(0.2F).touchdown && vertical(-6.3F).descending,
+        "a new apex can be followed by normal descent");
+    const auto afterClimb = vertical(0.1F);
+    expect(afterClimb.touchdown && afterClimb.impactVerticalSpeed == 6.3F,
+        "landing after a renewed climb uses only the new downward peak");
+
+    expect(beginFallingBoost(), "delayed reversal fixture enters descent boost");
+    (void)vertical(-5.0F);
+    expect(vertical(-6.0F).descending, "a reboost can take effect after the fall continues");
+    for (const auto vz : { -4.0F, -2.0F, -0.5F, 3.0F }) {
+        const auto delayed = vertical(vz);
+        expect(!delayed.touchdown && delayed.airborne,
+            "gradual braking after a delay cannot create a midair impact");
+    }
+    expect(vertical(-5.5F).descending && vertical(0.0F).touchdown,
+        "a new descent after delayed thrust still lands");
+    expect(beginFallingBoost(), "interrupted telemetry fixture enters descent boost");
+    (void)vertical(-4.0F);
+    auto lost = sample(true, 11, 0.0F, 0.0F);
+    lost.velocityReadable = false;
+    (void)probe.observe(lost);
+    expect(!vertical(-8.0F).descending && !vertical(0.3F).touchdown,
+        "a missing sample breaks the evidence of continued descent");
+    expect(!probe.armVerticalBoost(88), "wrong vehicle cannot alter a pending boost");
+    (void)vertical(-6.0F);
+    expect(probe.armVerticalBoost(11) && !vertical(-7.0F).descending,
+        "another burst starts a fresh motion check");
+    expect(vertical(-7.5F).descending && vertical(0.0F).touchdown,
+        "fall after repeated bursts lands once");
+
+    expect(beginFallingBoost(), "exit fixture enters descent boost");
+    (void)vertical(-6.0F);
+    const auto changed = probe.observe(sample(true, 12, 9.0F, -9.0F));
+    expect(!changed.airborne && !changed.descending &&
+        !probe.observe(sample(true, 12, 0.0F, 0.0F)).touchdown,
+        "a different vehicle cannot inherit a pending descent boost");
+
+    expect(beginFallingBoost(), "ambiguous low boost enters descent check");
+    bool quiet = true;
+    for (int i = 0; i < 8; ++i) {
+        quiet = !vertical(0.0F).touchdown && quiet;
+    }
+    expect(quiet && !vertical(4.0F).airborne,
+        "prolonged rest clears an inconclusive boost without leaving a stale arm");
     return failures == 0 ? 0 : 1;
 }

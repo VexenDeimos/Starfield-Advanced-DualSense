@@ -21,6 +21,10 @@ namespace sds
             std::uint8_t value,
             std::chrono::steady_clock::time_point now) noexcept;
         [[nodiscard]] EffectState tick(std::chrono::steady_clock::time_point now) noexcept;
+        // Apply shot pulses to the outgoing report while preserving the base resistance.
+        void applyShipLaserPulse(OutputState& output,
+            std::chrono::steady_clock::time_point now,
+            std::chrono::steady_clock::time_point connectedSince) const noexcept;
         [[nodiscard]] const EffectState& state() const noexcept { return _state; }
         [[nodiscard]] const WeaponProfile* equippedWeaponProfile() const noexcept { return _weaponProfile; }
         [[nodiscard]] std::uint8_t rightTriggerInput() const noexcept { return _rightTriggerInput; }
@@ -66,6 +70,8 @@ namespace sds
         void refreshOnFootL2() noexcept;
         void refreshShipL2() noexcept;
         void clearShipL2() noexcept;
+        [[nodiscard]] bool shipWeaponTriggersBlocked() const noexcept;
+        void clearBlockedShipWeaponOutput() noexcept;
         void clearOnFootPersistentState() noexcept;
         void clearLandVehicleProductionState() noexcept;
 
@@ -81,6 +87,8 @@ namespace sds
         bool _weaponEquipped{ false };
         bool _customWeaponEquipped{ false };
         bool _shipPilotActive{ false };
+        bool _shipTriggerSeatActive{ false };
+        bool _shipWeaponTriggersAvailable{ false };
         bool _shipLightbarSeatActive{ false };
         bool _playerHealthValid{ false };
         float _playerHealthRatio{ 1.0F };

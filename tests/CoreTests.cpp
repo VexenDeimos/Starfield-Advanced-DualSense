@@ -1810,7 +1810,7 @@ UnknownFutureOption = 123
     {
         const auto report = sds::buildUsbOutputReport({});
         expect(report[0] == 0x02, "reset output retains USB report id");
-        expect(report[0x0B] == 0x00 && report[0x16] == 0x00, "reset output disables triggers");
+        expect(report[0x0B] == 0x05 && report[0x16] == 0x05, "reset output explicitly disables triggers");
         expect(report[0x2D] == 0 && report[0x2E] == 0 && report[0x2F] == 0,
             "reset output clears lightbar");
     }

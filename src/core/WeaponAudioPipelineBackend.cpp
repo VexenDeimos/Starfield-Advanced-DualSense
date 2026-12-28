@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/WeaponAudioPipeline.h>
+#include <StarfieldDualSense/ShipSpeakerPlayback.h>
 #include <StarfieldDualSense/MusicSelectionRecon.h>
 
 #include <StarfieldDualSense/WeaponSpeakerPlayback.h>
@@ -140,6 +141,21 @@ namespace
                          << " capacity=" << sds::kMusicSelectionReconMaxTargetEvents;
                 }
                 batch.diagnostics.push_back(line.str());
+            }
+
+            // Runtime worker only. Prepare once regardless of live settings.
+            // The menu prewarm worker has no ship destination.
+            if (options_.shipSpeaker) {
+                try {
+                    auto bank = resolver_.prepareShipSpeakerAudio();
+                    for (auto& line : bank.diagnostics)
+                        batch.diagnostics.push_back(std::move(line));
+                    batch.diagnostics.push_back("SAD ship bank shots=" + std::to_string(bank.shots.size()) +
+                        " candidates=" + std::to_string(bank.candidates.size()));
+                    options_.shipSpeaker->publish(std::move(bank));
+                } catch (...) {
+                    batch.diagnostics.push_back("SAD ship bank unavailable. Native game output retained.");
+                }
             }
 
             if (options_.prepareShipWeaponSemantics) {

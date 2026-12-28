@@ -5,8 +5,10 @@
 #include <StarfieldDualSense/BluetoothDualSenseReports.h>
 #include <StarfieldDualSense/DeviceClassifier.h>
 #include <StarfieldDualSense/Touchpad.h>
+#include <StarfieldDualSense/EdgeButtonProbe.h>
 
 #include <Windows.h>
+#include "EdgeMappingDiagnostic.h"
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <setupapi.h>
@@ -198,11 +200,15 @@ struct sds::NativeBluetoothBackend::Impl
     bool readPending{ false };
     std::array<std::uint8_t, 78> inputReport{};
     DeviceIdentity device{};
+    EdgeButtonProbe edgeButtonProbe{};
+    EdgeMappingDiagnostic edgeMappingDiagnostic{};
     OutputState output{};
     std::uint8_t rumbleLeft{ 0 };
     std::uint8_t rumbleRight{ 0 };
     bool lightbarInitialized{ false };
     bool lightbarStartupReady{ false };
+    bool hadFullEdgeBluetoothConnection{ false };
+    bool edgeReconnectLedSettle{ false };
     bool lightbarReleasePending{ false };
     bool transportHandoffLedReleasePending{ false };
     // Bluetooth RGB writes may be accepted before the physical lightbar takes
@@ -234,6 +240,8 @@ struct sds::NativeBluetoothBackend::Impl
 
     void markDisconnected() noexcept
     {
+        edgeMappingDiagnostic.disconnect(ConnectionType::Bluetooth,
+            [this](std::string_view message) { writeLog(message); });
         if (handle != INVALID_HANDLE_VALUE) {
             if (readPending) {
                 cancelIoAndWait(handle, readOverlapped);
@@ -250,11 +258,13 @@ struct sds::NativeBluetoothBackend::Impl
         std::memset(&readOverlapped, 0, sizeof(readOverlapped));
         readPending = false;
         device = {};
+        edgeButtonProbe.reset();
         output = {};
         rumbleLeft = 0;
         rumbleRight = 0;
         lightbarInitialized = false;
         lightbarStartupReady = false;
+        edgeReconnectLedSettle = false;
         lightbarReleasePending = false;
         transportHandoffLedReleasePending = false;
         firstRgbTakeoverAt = {};
@@ -521,7 +531,10 @@ struct sds::NativeBluetoothBackend::Impl
         constexpr std::uint32_t kLedStartupCompleteTimestamp =
             13500000U;
 
-        constexpr auto kHostLedSettleDelay =
+        // Phase 4 B3: isolate the earlier LED takeover on Edge reconnect.
+        // Keep first attach, standard DualSense, and USB handoff unchanged.
+        const auto kHostLedSettleDelay = edgeReconnectLedSettle ?
+            std::chrono::milliseconds(3000) :
             std::chrono::milliseconds(2000);
 
         if (lightbarStartupReady) {
@@ -569,7 +582,9 @@ struct sds::NativeBluetoothBackend::Impl
             " threshold=" +
             std::to_string(kLedStartupCompleteTimestamp) +
             " hostElapsedMs=" +
-            std::to_string(hostElapsedMs));
+            std::to_string(hostElapsedMs) +
+            " requiredHostMs=" +
+            std::to_string(kHostLedSettleDelay.count()));
 
         if (!lightbarInitialized &&
             ensureLightbarInitialized()) {
@@ -758,6 +773,16 @@ bool sds::NativeBluetoothBackend::connect()
 
         _impl->connectionEstablishedAt =
             std::chrono::steady_clock::now();
+
+        if (!_impl->presenceOnly &&
+            _impl->device.type == ControllerType::DualSenseEdge) {
+            _impl->edgeReconnectLedSettle =
+                _impl->hadFullEdgeBluetoothConnection;
+            _impl->hadFullEdgeBluetoothConnection = true;
+            _impl->writeLog(
+                std::string("EDGE PHASE4 B3: BT LED settle candidate hostMs=") +
+                (_impl->edgeReconnectLedSettle ? "3000" : "2000"));
+        }
 
         connectedDevice = true;
         _impl->writeLog(
@@ -951,6 +976,9 @@ sds::NativeBluetoothBackend::pollTouch()
     }
 
 
+    _impl->edgeMappingDiagnostic.poll(_impl->device.type, ConnectionType::Bluetooth,
+        [this](std::string_view message) { _impl->writeLog(message); });
+
     DWORD bytesRead = 0;
 
     if (_impl->readPending) {
@@ -970,7 +998,16 @@ sds::NativeBluetoothBackend::pollTouch()
         _impl->readPending = false;
         if (bytesRead == _impl->inputReport.size()) {
             _impl->observeLightbarStartupState();
-            return parseBluetoothInputReport(_impl->inputReport);
+            _impl->edgeButtonProbe.trace(
+                _impl->device.type, ConnectionType::Bluetooth, _impl->inputReport,
+                [this](std::string_view message) { _impl->writeLog(message); });
+            const auto input = parseBluetoothInputReport(_impl->inputReport);
+            if (input) {
+                _impl->edgeMappingDiagnostic.report(
+                    _impl->device.type, ConnectionType::Bluetooth, _impl->inputReport, *input,
+                    [this](std::string_view message) { _impl->writeLog(message); });
+            }
+            return input;
         }
         return std::nullopt;
     }
@@ -991,7 +1028,16 @@ sds::NativeBluetoothBackend::pollTouch()
             &_impl->readOverlapped)) {
         if (bytesRead == _impl->inputReport.size()) {
             _impl->observeLightbarStartupState();
-            return parseBluetoothInputReport(_impl->inputReport);
+            _impl->edgeButtonProbe.trace(
+                _impl->device.type, ConnectionType::Bluetooth, _impl->inputReport,
+                [this](std::string_view message) { _impl->writeLog(message); });
+            const auto input = parseBluetoothInputReport(_impl->inputReport);
+            if (input) {
+                _impl->edgeMappingDiagnostic.report(
+                    _impl->device.type, ConnectionType::Bluetooth, _impl->inputReport, *input,
+                    [this](std::string_view message) { _impl->writeLog(message); });
+            }
+            return input;
         }
         return std::nullopt;
     }
@@ -1097,6 +1143,8 @@ void sds::NativeBluetoothBackend::prepareTransportHandoff(
 
         return;
     }
+
+    _impl->edgeReconnectLedSettle = false;
 
     // A freshly reopened Bluetooth HID connection already runs the normal
     // Bluetooth LED startup sequence. Do not layer a second handoff-only

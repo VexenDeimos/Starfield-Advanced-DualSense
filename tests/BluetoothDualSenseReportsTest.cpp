@@ -91,6 +91,22 @@ int main()
     require(storedCrc(report) == expectedCrc(report),
         "Bluetooth output CRC is wrong");
 
+    // The first colored packet on a Bluetooth takeover also releases
+    // LED ownership. Trigger effects and the RGB bytes must survive.
+    auto firstColor = report;
+    sds::applyBluetoothLightbarRelease(firstColor);
+    require(firstColor[4] == 0x1C, "First RGB packet must combine LEDs, RGB and release");
+    for (std::size_t i = 0; i < report.size() - 4; ++i) {
+        if (i != 4) {
+            require(firstColor[i] == report[i], "LED release changed another output field");
+        }
+    }
+    require(storedCrc(firstColor) == expectedCrc(firstColor),
+        "First RGB packet needs a fresh Bluetooth checksum");
+    auto repeated = firstColor;
+    sds::applyBluetoothLightbarRelease(repeated);
+    require(repeated == firstColor, "Repeated LED release must be idempotent");
+
     const auto triggerOnly =
         sds::buildBluetoothOutputReport(state, 4, false);
 

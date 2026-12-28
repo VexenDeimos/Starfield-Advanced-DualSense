@@ -8,10 +8,12 @@
 
 namespace
 {
-    constexpr std::array<std::string_view, 54> kExpectedKeys{
+    constexpr std::array<std::string_view, 112> kExpectedKeys{
         "OperatingMode",
         "DualSenseReconnectFix",
         "AdaptiveTriggers",
+        "TriggersAutoDisableKeyboardMouse",
+        "HapticsAutoMuteKeyboardMouse",
         "TriggerStrength",
         "AdvancedHaptics",
         "HapticStrength",
@@ -48,26 +50,82 @@ namespace
         "BoostpackHaptics",
         "BoostpackHapticsStrength",
         "ControllerSpeaker",
+        "SpeakerAutoMuteKeyboardMouse",
         "SpeakerVolume",
         "SpeakerOutputMode",
-        "SpeakerComms",
+        "SpeakerSlateVolume",
+        "RadioOutput",
+        "SpeakerRadioVolume",
         "SpeakerVoiceLanguage",
+        "SpeakerShipSystems",
+        "SpeakerShipSystemsVolume",
         "SpeakerScannerUI",
+        "SpeakerScannerUIVolume",
+        "SpeakerMenuSounds",
+        "SpeakerMenuSoundsVolume",
         "SpeakerWeapons",
         "SpeakerWeaponsVolume",
+        "CustomWeaponSpeakerAudioEnabled",
+        "SpeakerCustomWeaponsVolume",
         "SpeakerDigipick",
+        "SpeakerDigipickVolume",
         "SpeakerCrafting",
-        "SpeakerShipSystems",
+        "SpeakerCraftingVolume",
+        "SpeakerLandVehicle",
+        "SpeakerLandVehicleVolume",
         "SpeakerBoostpack",
         "SpeakerBoostpackVolume",
         "Lightbar",
         "Touchpad",
         "DebugLogging",
+        "KeepLogHistory",
+        "GyroEnabled",
+        "GyroShipEnabled",
+        "GyroLandVehicleEnabled",
+        "GyroShipHorizontalSensitivity",
+        "GyroShipVerticalSensitivity",
+        "GyroShipMaximumSpeed",
+        "GyroShipDeadzone",
+        "GyroShipSmoothingMs",
+        "GyroShipInvertHorizontal",
+        "GyroShipInvertVertical",
+        "GyroLandSensitivity",
+        "GyroLandMaximumSteering",
+        "GyroLandDeadzoneDegrees",
+        "GyroLandFullTurnDegrees",
+        "GyroLandSmoothingMs",
+        "GyroLandInvertSteering",
+        "GyroLandTiltDrive",
+        "GyroLandDriveDeadzoneDegrees",
+        "GyroLandFullDriveDegrees",
+        "GyroLandMaximumDrive",
+        "GyroLandInvertDrive",
+        "GyroActivationMode",
+        "GyroHorizontalSensitivity",
+        "GyroVerticalSensitivity",
+        "GyroMaximumSpeed",
+        "GyroDeadzone",
+        "GyroSmoothingMs",
+        "GyroInvertHorizontal",
+        "GyroInvertVertical",
+        "GyroAimingSpace",
+        "CustomWeaponAdaptiveTriggersEnabled",
+        "ShipEngineHapticsMode",
+        "CustomWeaponsEnabled",
+        "CreateButtonAction",
+        "RightTouchpadPressAction",
+        "SwipeUpAction",
+        "SwipeDownAction",
+        "SwipeLeftAction",
+        "SwipeRightAction",
+        "BluetoothPowerOffOnExit",
+        "BluetoothIdleTimeoutEnabled",
+        "BluetoothIdleTimeoutMinutes",
     };
 
     bool isRestartRequired(std::string_view key)
     {
-        return key == "OperatingMode";
+        return key == "OperatingMode" || key == "KeepLogHistory";
     }
 }
 
@@ -85,7 +143,7 @@ int main()
     expect(defaults.weaponHapticsBallisticHandgunsStrength == 1.0F, "ballistic handgun strength defaults 1.0");
 
     const auto descriptors = sds::settingDescriptors();
-    expect(descriptors.size() == kExpectedKeys.size(), "exactly 54 public settings have descriptors");
+    expect(descriptors.size() == kExpectedKeys.size(), "exactly 112 public settings have descriptors");
 
     for (const auto expectedKey : kExpectedKeys) {
         std::size_t matches = 0;

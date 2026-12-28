@@ -153,7 +153,8 @@ namespace sds
         OpenMap,
         OpenPowers,
         OpenPhotoMode,
-        TogglePOV
+        TogglePOV,
+        UsePower
     };
 
     enum class GameEventType : std::uint8_t
@@ -203,8 +204,12 @@ namespace sds
         L2EquipmentSnapshot,
         ShipL2WeaponFired,
         L2ReloadStarted,
-        L2ReloadEnded
+        L2ReloadEnded,
+        ShipTriggerSeatStateChanged
     };
+
+    // Internal GameEvent.value encoding for ShipTriggerSeatStateChanged.
+    enum class ShipTriggerSeatState : std::uint8_t { Unseated, SeatedStationary, SeatedFlight };
 
     struct GameEvent
     {

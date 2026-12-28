@@ -90,6 +90,7 @@ int main() {
     EffectsEngine engine;
     const auto event = [](GameEventType type, std::string_view name = {}) {
         GameEvent e{}; e.type = type;
+        if (type == GameEventType::ShipPilotEntered || type == GameEventType::ShipPilotResumed) e.value = 1.0F;
         std::copy_n(name.begin(), std::min(name.size(), e.text.size()-1), e.text.begin());
         return e;
     };

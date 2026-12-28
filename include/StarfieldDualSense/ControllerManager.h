@@ -94,6 +94,7 @@ namespace sds
         std::uint8_t _bluetoothRumbleRight{ 0 };
         std::chrono::steady_clock::time_point _bluetoothRumbleUntil{};
         std::uint64_t _bluetoothRumbleGeneration{ 0 };
+        std::uint64_t _bluetoothRumbleMuteEpoch{ 0 };
         std::uint8_t _bluetoothContinuousLeft{ 0 };
         std::uint8_t _bluetoothContinuousRight{ 0 };
         std::thread _worker{};

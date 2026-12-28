@@ -893,6 +893,13 @@ void sds::HidWriteTrace::start(void* nativeHandle, LogCallback log) noexcept
 }
 
 
+bool sds::HidWriteTrace::awaitingNativeWriter() noexcept
+{
+    auto& state = traceState();
+    return state.active.load(std::memory_order_acquire) &&
+        state.arbitrationCount.load(std::memory_order_relaxed) == 0;
+}
+
 void sds::HidWriteTrace::refresh(void* nativeHandle) noexcept
 {
     try {

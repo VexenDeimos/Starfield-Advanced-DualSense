@@ -1,5 +1,7 @@
 #pragma once
 
+#include <StarfieldDualSense/EdgeMappingConfig.h>
+#include <StarfieldDualSense/GyroSettings.h>
 #include <StarfieldDualSense/ShipEngineHapticsMode.h>
 #include <StarfieldDualSense/SpeakerTypes.h>
 #include <StarfieldDualSense/TouchpadBindings.h>
@@ -7,6 +9,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <optional>
 #include <string_view>
 
 namespace sds
@@ -36,8 +40,10 @@ namespace sds
         bool speakerBoostpack{ true };
         float speakerBoostpackVolume{ 1.0F };
         bool adaptiveTriggers{ true };
+        bool triggersAutoDisableKeyboardMouse{ true };
         float triggerStrength{ 1.0F };
         bool advancedHaptics{ true };
+        bool hapticsAutoMuteKeyboardMouse{ true };
         float hapticStrength{ 1.0F };
         float bluetoothHapticStrength{ 1.0F };
         ShipEngineHapticsMode shipEngineHapticsMode{ ShipEngineHapticsMode::Continuous };
@@ -78,12 +84,18 @@ namespace sds
         bool musicHapticsEnabled{ true };
         float musicHapticsStrength{ 1.0F };
         bool controllerSpeaker{ true };
+        bool speakerAutoMuteKeyboardMouse{ true };
         float speakerVolume{ 0.8F };
         SpeakerOutputMode speakerOutputMode{ SpeakerOutputMode::Both };
-        bool speakerComms{ true };
+        bool speakerComms{ true };  // Legacy slate enable flag.
+        float speakerSlateVolume{ 1.0F };
+        std::optional<VoiceOutputChoice> radioOutput{};
+        float speakerRadioVolume{ 1.0F };
         SpeakerVoiceLanguage speakerVoiceLanguage{ SpeakerVoiceLanguage::Auto };
         bool speakerScannerUI{ true };
+        float speakerScannerUIVolume{ 1.0F };
         bool speakerMenuSounds{ true };
+        float speakerMenuSoundsVolume{ 1.0F };
         bool speakerWeapons{ true };
 
         // Enables controller-speaker audio mappings for TOML-defined
@@ -91,9 +103,13 @@ namespace sds
         bool customWeaponSpeakerAudioEnabled{ true };
 
         float speakerWeaponsVolume{ 1.0F };
+        float speakerCustomWeaponsVolume{ 1.0F };
         bool speakerDigipick{ true };
+        float speakerDigipickVolume{ 1.0F };
         bool speakerCrafting{ true };
+        float speakerCraftingVolume{ 1.0F };
         bool speakerShipSystems{ true };
+        float speakerShipSystemsVolume{ 1.0F };
         bool speakerLandVehicle{ true };
         float speakerLandVehicleVolume{ 0.70F };
         bool lightbar{ true };
@@ -110,7 +126,17 @@ namespace sds
         bool bluetoothIdleTimeoutEnabled{ true };
         float bluetoothIdleTimeoutMinutes{ 15.0F };
 
+        EdgeMappingConfig edgeMappings{};
+        GyroSettings gyro{};
+
         bool debugLogging{ false };
+        bool keepLogHistory{ false };
+
+        // CommonLibSF selects its file sink once per process, during SFSE::Init.
+        [[nodiscard]] constexpr std::size_t logBackupCount() const noexcept
+        {
+            return keepLogHistory ? 10u : 0u;
+        }
 
         friend bool operator==(const Config&, const Config&) = default;
 
@@ -120,6 +146,72 @@ namespace sds
         }
     };
 
+
+    // Use the same key and field when reading, displaying, editing and saving.
+    struct SpeakerVolumeSetting
+    {
+        std::string_view key;
+        float Config::* field;
+        std::string_view insertAfter;
+    };
+
+    inline constexpr SpeakerVolumeSetting kSpeakerVolumeSettings[]{
+        { "SpeakerVolume", &Config::speakerVolume, "SpeakerAutoMuteKeyboardMouse" },
+        { "SpeakerSlateVolume", &Config::speakerSlateVolume, "SpeakerOutputMode" },
+        { "SpeakerRadioVolume", &Config::speakerRadioVolume, "RadioOutput" },
+        { "SpeakerShipSystemsVolume", &Config::speakerShipSystemsVolume, "SpeakerShipSystems" },
+        { "SpeakerScannerUIVolume", &Config::speakerScannerUIVolume, "SpeakerScannerUI" },
+        { "SpeakerMenuSoundsVolume", &Config::speakerMenuSoundsVolume, "SpeakerMenuSounds" },
+        { "SpeakerWeaponsVolume", &Config::speakerWeaponsVolume, "SpeakerWeapons" },
+        { "SpeakerCustomWeaponsVolume", &Config::speakerCustomWeaponsVolume, "CustomWeaponSpeakerAudioEnabled" },
+        { "SpeakerDigipickVolume", &Config::speakerDigipickVolume, "SpeakerDigipick" },
+        { "SpeakerCraftingVolume", &Config::speakerCraftingVolume, "SpeakerCrafting" },
+        { "SpeakerLandVehicleVolume", &Config::speakerLandVehicleVolume, "SpeakerLandVehicle" },
+        { "SpeakerBoostpackVolume", &Config::speakerBoostpackVolume, "SpeakerBoostpack" },
+    };
+
+    [[nodiscard]] constexpr const SpeakerVolumeSetting* speakerVolumeSetting(std::string_view key) noexcept
+    {
+        if (key.starts_with("Speaker") && key.ends_with("Volume")) {
+            for (const auto& volume : kSpeakerVolumeSettings)
+                if (volume.key == key) return &volume;
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] constexpr VoiceOutputChoice resolvedSlateOutput(const Config& config) noexcept
+    {
+        if (!config.speakerComms) return VoiceOutputChoice::NormalSpeakers;
+        return config.speakerOutputMode == SpeakerOutputMode::ControllerOnly
+            ? VoiceOutputChoice::ControllerOnly : VoiceOutputChoice::Both;
+    }
+
+    [[nodiscard]] constexpr VoiceOutputChoice resolvedRadioOutput(const Config& config) noexcept
+    {
+        return config.radioOutput.value_or(resolvedSlateOutput(config));
+    }
+
+    [[nodiscard]] constexpr std::string_view voiceOutputToken(VoiceOutputChoice choice) noexcept
+    {
+        switch (choice) {
+        case VoiceOutputChoice::NormalSpeakers: return "NormalSpeakers";
+        case VoiceOutputChoice::ControllerOnly: return "ControllerOnly";
+        case VoiceOutputChoice::Both: return "Both";
+        }
+        return "NormalSpeakers";
+    }
+
+    [[nodiscard]] constexpr std::optional<VoiceOutputChoice> parseVoiceOutputChoice(std::string_view value) noexcept
+    {
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+            value.remove_prefix(1);
+            value.remove_suffix(1);
+        }
+        for (const auto choice : {VoiceOutputChoice::NormalSpeakers, VoiceOutputChoice::ControllerOnly, VoiceOutputChoice::Both}) {
+            if (value == voiceOutputToken(choice)) return choice;
+        }
+        return std::nullopt;
+    }
 
     [[nodiscard]]
     inline bool weaponHapticsFamilyEnabled(

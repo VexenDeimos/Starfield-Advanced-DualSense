@@ -1,7 +1,10 @@
 #include <StarfieldDualSense/ControllerManager.h>
+#include <StarfieldDualSense/SpeakerInputActivity.h>
 #include <StarfieldDualSense/ShipDualTriggerRouter.h>
 
 #include <StarfieldDualSense/EffectsEngine.h>
+#include <StarfieldDualSense/BluetoothInputDrain.h>
+#include <algorithm>
 #include <StarfieldDualSense/Touchpad.h>
 
 #include <chrono>
@@ -320,6 +323,9 @@ bool sds::ControllerManager::pulseBluetoothRumble(
     try {
         std::scoped_lock lock(_bluetoothRumbleMutex);
 
+        const auto muteEpoch = speakerInputActivity().hapticMuteEpoch();
+        if (speakerInputActivity().hapticsSuppressed()) return false;
+        _bluetoothRumbleMuteEpoch = muteEpoch;
         _bluetoothRumbleLeft = left;
         _bluetoothRumbleRight = right;
         _bluetoothRumbleUntil =
@@ -522,10 +528,12 @@ void sds::ControllerManager::run() noexcept
         }
 
         auto live = snapshotLiveSettings();
+        live.adaptiveTriggers = live.adaptiveTriggers && !speakerInputActivity().triggersSuppressed();
         EffectsEngine effects(_config);
         (void)effects.applyLiveSettings(live);
         TouchGestureTracker gestureTracker{};
         OutputState lastApplied{};
+        std::chrono::steady_clock::time_point connectedSince{};
         bool haveAppliedOutput = false;
         std::uint64_t appliedSpeakerRoutingGeneration = 0;
         bool speakerRoutingApplied = false;
@@ -555,7 +563,26 @@ void sds::ControllerManager::run() noexcept
 
         // Starfield starts with MainMenu already open, so default to
         // active until the first MainMenu close event arrives.
+        // BTR1: single-threaded input-first experiment. No new HID owners.
+        using BtClock = std::chrono::steady_clock;
+        auto btWindowStart = BtClock::time_point{};
+        auto btLastPoll = BtClock::time_point{};
+        std::uint64_t btPasses = 0, btReports = 0, btBurstPasses = 0, btCappedPasses = 0;
+        std::size_t btPeakBurst = 0;
+        std::int64_t btMaxPollGapUs = 0, btMaxInputUs = 0, btMaxOutputUs = 0;
+        auto resetBtDiagnostics = [&]() noexcept {
+            btWindowStart = {};
+            btLastPoll = {};
+            btPasses = btReports = btBurstPasses = btCappedPasses = 0;
+            btPeakBurst = 0;
+            btMaxPollGapUs = btMaxInputUs = btMaxOutputUs = 0;
+        };
+        auto elapsedUs = [](auto begin, auto end) {
+            return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count());
+        };
         bool mainMenuActive = true;
+        log("TRIGGER STABILITY H1: explicit Off=0x05; main-menu dual-trigger output guard ACTIVE; PC output policy independent");
+        log("SAD ship feedback: dual trigger recovery and USB/BT laser pulses active");
 
         bool batteryKnown = false;
         std::uint8_t batteryPercent = 0;
@@ -688,6 +715,7 @@ void sds::ControllerManager::run() noexcept
 
                 if (now >= nextConnectAttempt) {
                     if (backend->connect()) {
+                        connectedSince = std::chrono::steady_clock::now();
                         const auto caps =
                             backend->capabilities();
                         const bool bluetoothTransport =
@@ -769,6 +797,7 @@ void sds::ControllerManager::run() noexcept
                 const auto caps = backend->capabilities();
                 const auto previousLive = live;
                 live = snapshotLiveSettings();
+                live.adaptiveTriggers = live.adaptiveTriggers && !speakerInputActivity().triggersSuppressed();
                 if (previousLive.adaptiveTriggers && !live.adaptiveTriggers) {
                     lastR2Bucket = 0;
                     lastR2Pressed = false;
@@ -777,11 +806,191 @@ void sds::ControllerManager::run() noexcept
                     stateChanged = true;
                 }
 
+                // One native input stream feeds touch data and analog trigger
+                // axes. Bluetooth also uses input polling to observe the
+                // controller startup timestamp before taking lightbar ownership.
+                // The observer is read-only and cannot affect the adaptive-trigger
+                // engine or synthesize game events.
+                const bool needsInput =
+                    live.touchpad || live.adaptiveTriggers ||
+                    static_cast<bool>(_rightTriggerObserver) ||
+                    caps.lightbar ||
+                    _bluetoothIdleTimeoutEnabled.load(
+                        std::memory_order_acquire);
+                auto consumeInput = [&](const TouchState& sample, auto sampleNow) {
+                    const auto* input = &sample;
+                    batteryKnown = input->batteryKnown;
+                    batteryPercent = input->batteryPercent;
+                    batteryStatus = input->batteryStatus;
+                    batteryCharging = input->batteryCharging;
+                    batteryFull = input->batteryFull;
+
+                    if (caps.bluetoothTransport) {
+                        if (_config.debugLogging) {
+                            if (observedBtSquare != input->square) {
+                                log(std::string("BT XY RAW: button=X/Square edge=") +
+                                    (input->square ? "DOWN" : "UP") +
+                                    " stage=HID-worker");
+                            }
+                            if (observedBtTriangle != input->triangle) {
+                                log(std::string("BT XY RAW: button=Y/Triangle edge=") +
+                                    (input->triangle ? "DOWN" : "UP") +
+                                    " stage=HID-worker");
+                            }
+                        }
+                        observedBtSquare = input->square;
+                        observedBtTriangle = input->triangle;
+                        if (hasMeaningfulBluetoothActivity(*input)) {
+                            lastBluetoothMeaningfulInput = sampleNow;
+                        }
+
+                        std::scoped_lock inputLock(_latestInputMutex);
+                        _latestInputState = *input;
+                        ++_latestInputGeneration;
+                    }
+                    if (_rightTriggerObserver) {
+                        const auto observerBucket = static_cast<std::uint8_t>(input->r2 >> 4);
+                        const bool chargeActive = input->r2 >= 24;
+                        const bool aboveReleaseThreshold = input->r2 > 12;
+                        const bool chargeThresholdCrossed =
+                            haveObservedR2 && chargeActive != lastObservedChargeActive;
+                        const bool releaseThresholdCrossed =
+                            haveObservedR2 &&
+                            aboveReleaseThreshold != lastObservedAboveReleaseThreshold;
+                        if (!haveObservedR2 ||
+                            observerBucket != lastObservedR2Bucket ||
+                            chargeThresholdCrossed ||
+                            releaseThresholdCrossed) {
+                            try {
+                                _rightTriggerObserver(input->r2, sampleNow);
+                            } catch (...) {
+                                log("R2 observer: callback failed; controller processing unaffected");
+                            }
+                            haveObservedR2 = true;
+                            lastObservedR2Bucket = observerBucket;
+                            lastObservedChargeActive = chargeActive;
+                            lastObservedAboveReleaseThreshold = aboveReleaseThreshold;
+                        }
+                    }
+
+                    shipDualTriggerRouter().physical(ShipTriggerSide::Left, input->l2, sampleNow, caps.bluetoothTransport);
+                    shipDualTriggerRouter().physical(ShipTriggerSide::Right, input->r2, sampleNow, caps.bluetoothTransport);
+                    if (live.adaptiveTriggers && caps.adaptiveTriggers) {
+                        const auto beforeLeft = effects.state().output;
+                        (void)effects.handleShipLeftTriggerInput(input->l2, sampleNow);
+                        if (!sameOutput(beforeLeft, effects.state().output)) stateChanged = true;
+                        // Quantize analog motion to 16 buckets before asking the
+                        // effects engine to reshape a charge wall. Press/release
+                        // thresholds are still handled with hysteresis inside the engine.
+                        const auto bucket = static_cast<std::uint8_t>(input->r2 >> 4);
+                        const bool thresholdCrossed =
+                            (!lastR2Pressed && input->r2 >= 24) ||
+                            (lastR2Pressed && input->r2 <= 12);
+                        const auto beforeInput = effects.state().output;
+                        if (bucket != lastR2Bucket || thresholdCrossed) {
+                            (void)effects.handleRightTriggerInput(input->r2, sampleNow);
+                            lastR2Bucket = bucket;
+                            if (!sameOutput(beforeInput, effects.state().output)) {
+                                stateChanged = true;
+                            }
+                        }
+
+                        const bool pressed = effects.rightTriggerPressed();
+                        lastR2Pressed = pressed;
+                    }
+
+                    if (live.touchpad) {
+                        const auto gesture = gestureTracker.update(*input, sampleNow);
+                        if (gesture != TouchGesture::None) {
+                            if (_config.debugLogging) {
+                                log(std::string("Touchpad: ") + gestureName(gesture));
+                            }
+                            auto action = mapTouchGestureToInputAction(gesture);
+                            switch (gesture) {
+                            case TouchGesture::SwipeUp:
+                                action = touchpadShortcutAction(live.swipeUpAction);
+                                break;
+                            case TouchGesture::SwipeDown:
+                                action = touchpadShortcutAction(live.swipeDownAction);
+                                break;
+                            case TouchGesture::SwipeLeft:
+                                action = touchpadShortcutAction(live.swipeLeftAction);
+                                break;
+                            case TouchGesture::SwipeRight:
+                                action = touchpadShortcutAction(live.swipeRightAction);
+                                break;
+                            case TouchGesture::RightClick:
+                                action = touchpadShortcutAction(live.rightTouchpadPressAction);
+                                break;
+                            case TouchGesture::CreatePressed:
+                                action = touchpadShortcutAction(live.createButtonAction);
+                                break;
+                            default:
+                                break;
+                            }
+                            if (action) {
+                                // The physical left touchpad click belongs to
+                                // Starfield's context-sensitive input handling.
+                                // USB is already native; Bluetooth is forwarded
+                                // through the physical input bridge.
+                                if (gesture != TouchGesture::LeftClick) {
+                                    if (!queueInputAction(*action)) {
+                                        log("Touchpad: shortcut action queue full; action dropped");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                auto pollControllerInput = [&]() {
+                    if (!needsInput || !caps.touchpadInput || !backend->connected()) return;
+                    if (!caps.bluetoothTransport) {
+                        // USB preserves the previous single-read cadence and clock.
+                        if (const auto input = backend->pollTouch()) consumeInput(*input, now);
+                        return;
+                    }
+                    const auto start = BtClock::now();
+                    if (btWindowStart == BtClock::time_point{}) {
+                        btWindowStart = start;
+                        log("BT RESPONSIVENESS B1: ACTIVE drainLimit=16 budgetUs=2000 sleepMs=1 inputBeforeOutput=when-stable triggerChangesFirst=yes nativeReplay=unchanged");
+                    }
+                    if (btLastPoll != BtClock::time_point{}) {
+                        btMaxPollGapUs = (std::max)(btMaxPollGapUs, elapsedUs(btLastPoll, start));
+                    }
+                    btLastPoll = start;
+                    const auto drained = drainBluetoothInput(
+                        [&]() { return backend->pollTouch(); },
+                        [&](const TouchState& input) { consumeInput(input, BtClock::now()); },
+                        []() { return BtClock::now(); },
+                        [&]() { return !_stopRequested.load() && backend->connected(); });
+                    ++btPasses;
+                    btReports += drained.reports;
+                    if (drained.reports > 1) ++btBurstPasses;
+                    if (drained.budgetReached) ++btCappedPasses;
+                    btPeakBurst = (std::max)(btPeakBurst, drained.reports);
+                    btMaxInputUs = (std::max)(btMaxInputUs, elapsedUs(start, BtClock::now()));
+                };
+                // Pending trigger transitions (particularly Off and first attach)
+                // retain output priority over input draining. The stable path
+                // consumes input first so trigger updates can use the same pass.
+                auto currentOutput = effects.state().output;
+                if (caps.bluetoothTransport) effects.applyShipLaserPulse(currentOutput, now, connectedSince);
+                const bool btInputBeforeOutput = caps.bluetoothTransport &&
+                    haveAppliedOutput && !mainMenuActive && live.adaptiveTriggers &&
+                    currentOutput.leftTrigger == lastApplied.leftTrigger &&
+                    currentOutput.rightTrigger == lastApplied.rightTrigger;
+                if (btInputBeforeOutput) pollControllerInput();
+                else if (!caps.bluetoothTransport && btWindowStart != BtClock::time_point{}) resetBtDiagnostics();
+                const auto btOutputStart = BtClock::now();
+
                 auto desired = effects.state().output;
+                effects.applyShipLaserPulse(desired, now, connectedSince);
                 if (!live.lightbar) {
                     desired.lightbar = {};
                 }
-                if (!live.adaptiveTriggers) {
+                // Final transport-independent guard, including startup before
+                // the first menu event and delayed gameplay callbacks.
+                if (!live.adaptiveTriggers || mainMenuActive || speakerInputActivity().triggersSuppressed()) {
                     desired.leftTrigger = {};
                     desired.rightTrigger = {};
                 }
@@ -815,10 +1024,10 @@ void sds::ControllerManager::run() noexcept
                          std::chrono::steady_clock::time_point{} ||
                      now >= nextHandoffOutputReassert);
 
-                if (stateChanged ||
+                if (backend->connected() && (stateChanged ||
                     !haveAppliedOutput ||
                     !sameOutput(desired, lastApplied) ||
-                    handoffOutputReassert) {
+                    handoffOutputReassert)) {
                     const bool applyLightbar = caps.lightbar;
                     const bool applyTriggers = caps.adaptiveTriggers;
                     bool outputOk = true;
@@ -852,6 +1061,7 @@ void sds::ControllerManager::run() noexcept
                 // Bluetooth compatible-rumble requests are consumed here so
                 // gameplay/event threads never write directly to HID.
                 if (caps.bluetoothTransport && backend->connected()) {
+                    std::uint64_t muteEpoch = 0;
                     std::uint64_t rumbleGeneration = 0;
                     std::uint8_t rumbleLeft = 0;
                     std::uint8_t rumbleRight = 0;
@@ -861,7 +1071,18 @@ void sds::ControllerManager::run() noexcept
 
                     {
                         std::scoped_lock rumbleLock(_bluetoothRumbleMutex);
+                        muteEpoch = speakerInputActivity().hapticMuteEpoch();
 
+                        if (speakerInputActivity().hapticsSuppressed() ||
+                            _bluetoothRumbleMuteEpoch != muteEpoch) {
+                            // Cancel finite pulses, but retain the most current
+                            // continuous state for intentional controller input.
+                            _bluetoothRumbleLeft = 0;
+                            _bluetoothRumbleRight = 0;
+                            _bluetoothRumbleUntil = {};
+                            bluetoothRumbleActive = false;
+                            bluetoothRumbleUntil = {};
+                        }
                         rumbleGeneration =
                             _bluetoothRumbleGeneration;
 
@@ -967,6 +1188,11 @@ void sds::ControllerManager::run() noexcept
                             desiredRight,
                             live.bluetoothHapticStrength);
 
+                    if (speakerInputActivity().hapticsSuppressed() ||
+                        speakerInputActivity().hapticMuteEpoch() != muteEpoch) {
+                        desiredLeft = 0;
+                        desiredRight = 0;
+                    }
                     const bool bluetoothRumbleChanged =
                         desiredLeft != appliedBluetoothLeft ||
                         desiredRight != appliedBluetoothRight;
@@ -1013,141 +1239,26 @@ void sds::ControllerManager::run() noexcept
                         appliedBluetoothRight = 0;
                         lastBluetoothRumbleSubmit = {};
                     }
-                // One native input stream feeds touch data and analog trigger
-                // axes. Bluetooth also uses input polling to observe the
-                // controller startup timestamp before taking lightbar ownership.
-                // The observer is read-only and cannot affect the adaptive-trigger
-                // engine or synthesize game events.
-                const bool needsInput =
-                    live.touchpad || live.adaptiveTriggers ||
-                    static_cast<bool>(_rightTriggerObserver) ||
-                    caps.lightbar ||
-                    _bluetoothIdleTimeoutEnabled.load(
-                        std::memory_order_acquire);
-                if (needsInput && caps.touchpadInput && backend->connected()) {
-                    if (const auto input = backend->pollTouch()) {
-                        batteryKnown = input->batteryKnown;
-                        batteryPercent = input->batteryPercent;
-                        batteryStatus = input->batteryStatus;
-                        batteryCharging = input->batteryCharging;
-                        batteryFull = input->batteryFull;
-
-                        if (caps.bluetoothTransport) {
-                            if (_config.debugLogging) {
-                                if (observedBtSquare != input->square) {
-                                    log(std::string("BT XY RAW: button=X/Square edge=") +
-                                        (input->square ? "DOWN" : "UP") +
-                                        " stage=HID-worker");
-                                }
-                                if (observedBtTriangle != input->triangle) {
-                                    log(std::string("BT XY RAW: button=Y/Triangle edge=") +
-                                        (input->triangle ? "DOWN" : "UP") +
-                                        " stage=HID-worker");
-                                }
-                            }
-                            observedBtSquare = input->square;
-                            observedBtTriangle = input->triangle;
-                            if (hasMeaningfulBluetoothActivity(*input)) {
-                                lastBluetoothMeaningfulInput = now;
-                            }
-
-                            std::scoped_lock inputLock(_latestInputMutex);
-                            _latestInputState = *input;
-                            ++_latestInputGeneration;
-                        }
-                        if (_rightTriggerObserver) {
-                            const auto observerBucket = static_cast<std::uint8_t>(input->r2 >> 4);
-                            const bool chargeActive = input->r2 >= 24;
-                            const bool aboveReleaseThreshold = input->r2 > 12;
-                            const bool chargeThresholdCrossed =
-                                haveObservedR2 && chargeActive != lastObservedChargeActive;
-                            const bool releaseThresholdCrossed =
-                                haveObservedR2 &&
-                                aboveReleaseThreshold != lastObservedAboveReleaseThreshold;
-                            if (!haveObservedR2 ||
-                                observerBucket != lastObservedR2Bucket ||
-                                chargeThresholdCrossed ||
-                                releaseThresholdCrossed) {
-                                try {
-                                    _rightTriggerObserver(input->r2, now);
-                                } catch (...) {
-                                    log("R2 observer: callback failed; controller processing unaffected");
-                                }
-                                haveObservedR2 = true;
-                                lastObservedR2Bucket = observerBucket;
-                                lastObservedChargeActive = chargeActive;
-                                lastObservedAboveReleaseThreshold = aboveReleaseThreshold;
-                            }
-                        }
-
-                        shipDualTriggerRouter().physical(ShipTriggerSide::Left, input->l2, now);
-                        shipDualTriggerRouter().physical(ShipTriggerSide::Right, input->r2, now);
-                        if (live.adaptiveTriggers && caps.adaptiveTriggers) {
-                            const auto beforeLeft = effects.state().output;
-                            (void)effects.handleShipLeftTriggerInput(input->l2, now);
-                            if (!sameOutput(beforeLeft, effects.state().output)) stateChanged = true;
-                            // Quantize analog motion to 16 buckets before asking the
-                            // effects engine to reshape a charge wall. Press/release
-                            // thresholds are still handled with hysteresis inside the engine.
-                            const auto bucket = static_cast<std::uint8_t>(input->r2 >> 4);
-                            const bool thresholdCrossed =
-                                (!lastR2Pressed && input->r2 >= 24) ||
-                                (lastR2Pressed && input->r2 <= 12);
-                            const auto beforeInput = effects.state().output;
-                            if (bucket != lastR2Bucket || thresholdCrossed) {
-                                (void)effects.handleRightTriggerInput(input->r2, now);
-                                lastR2Bucket = bucket;
-                                if (!sameOutput(beforeInput, effects.state().output)) {
-                                    stateChanged = true;
-                                }
-                            }
-
-                            const bool pressed = effects.rightTriggerPressed();
-                            lastR2Pressed = pressed;
-                        }
-
-                        if (live.touchpad) {
-                            const auto gesture = gestureTracker.update(*input, now);
-                            if (gesture != TouchGesture::None) {
-                                if (_config.debugLogging) {
-                                    log(std::string("Touchpad: ") + gestureName(gesture));
-                                }
-                                auto action = mapTouchGestureToInputAction(gesture);
-                                switch (gesture) {
-                                case TouchGesture::SwipeUp:
-                                    action = touchpadShortcutAction(live.swipeUpAction);
-                                    break;
-                                case TouchGesture::SwipeDown:
-                                    action = touchpadShortcutAction(live.swipeDownAction);
-                                    break;
-                                case TouchGesture::SwipeLeft:
-                                    action = touchpadShortcutAction(live.swipeLeftAction);
-                                    break;
-                                case TouchGesture::SwipeRight:
-                                    action = touchpadShortcutAction(live.swipeRightAction);
-                                    break;
-                                case TouchGesture::RightClick:
-                                    action = touchpadShortcutAction(live.rightTouchpadPressAction);
-                                    break;
-                                case TouchGesture::CreatePressed:
-                                    action = touchpadShortcutAction(live.createButtonAction);
-                                    break;
-                                default:
-                                    break;
-                                }
-                                if (action) {
-                                    // The physical left touchpad click belongs to
-                                    // Starfield's context-sensitive input handling.
-                                    // USB is already native; Bluetooth is forwarded
-                                    // through the physical input bridge.
-                                    if (gesture != TouchGesture::LeftClick) {
-                                        if (!queueInputAction(*action)) {
-                                            log("Touchpad: shortcut action queue full; action dropped");
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                // USB retains its original output-before-input ordering.
+                const auto btOutputEnd = BtClock::now();
+                if (!btInputBeforeOutput) pollControllerInput();
+                if (caps.bluetoothTransport && btWindowStart != BtClock::time_point{}) {
+                    const auto end = BtClock::now();
+                    btMaxOutputUs = (std::max)(btMaxOutputUs, elapsedUs(btOutputStart, btOutputEnd));
+                    if (end - btWindowStart >= std::chrono::seconds(5)) {
+                        log("BT RESPONSIVENESS B1: passes=" + std::to_string(btPasses) +
+                            " reports=" + std::to_string(btReports) +
+                            " burstPasses=" + std::to_string(btBurstPasses) +
+                            " cappedPasses=" + std::to_string(btCappedPasses) +
+                            " peakBurst=" + std::to_string(btPeakBurst) +
+                            " maxPollGapUs=" + std::to_string(btMaxPollGapUs) +
+                            " maxInputUs=" + std::to_string(btMaxInputUs) +
+                            " maxOutputUs=" + std::to_string(btMaxOutputUs));
+                        // Retain the last poll time across measurement windows.
+                        btWindowStart = end;
+                        btPasses = btReports = btBurstPasses = btCappedPasses = 0;
+                        btPeakBurst = 0;
+                        btMaxPollGapUs = btMaxInputUs = btMaxOutputUs = 0;
                     }
                 }
 
@@ -1250,7 +1361,9 @@ void sds::ControllerManager::run() noexcept
                 }
             }
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            const bool btActive = backend->connected() && backend->capabilities().bluetoothTransport;
+            if (!btActive && btWindowStart != BtClock::time_point{}) resetBtDiagnostics();
+            std::this_thread::sleep_for(std::chrono::milliseconds(btActive ? 1 : 4));
         }
 
         clearObservedR2();

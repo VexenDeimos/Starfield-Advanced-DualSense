@@ -125,6 +125,6 @@ int main()
     }
 
     require(playback.observeWwise(wwise(0x05234A32u)), "shared focus still submits outside crafting");
-    require(std::get<2>(submissions.back()) == sds::SpeakerCategory::ScannerUI,
-        "shared focus returns to ScannerUI outside crafting");
+    require(std::get<2>(submissions.back()) == sds::SpeakerCategory::Menu,
+        "shared focus returns to Menu after a crafting station closes");
 }

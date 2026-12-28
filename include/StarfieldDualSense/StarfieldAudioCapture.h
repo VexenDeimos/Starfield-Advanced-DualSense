@@ -44,6 +44,7 @@ namespace sds
         void setDialogueMenuActive(bool active) noexcept;
         void setDataslateControllerOnlyRoutingEnabled(bool enabled) noexcept;
         [[nodiscard]] bool dataslateControllerOnlyRoutingActive() const noexcept;
+        [[nodiscard]] bool hasPendingSilentSlate() const noexcept;
         void setWeaponSfxDiscoveryArmed(bool armed) noexcept;
         void setShipWeaponObservationArmed(bool armed) noexcept;
         [[nodiscard]] std::uint64_t takeWeaponSfxDropped() noexcept;

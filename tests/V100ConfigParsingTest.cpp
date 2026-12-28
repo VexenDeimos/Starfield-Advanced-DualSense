@@ -27,6 +27,45 @@ namespace
 int main()
 {
     const auto defaults = sds::loadConfig("");
+    expect(near(defaults.speakerVolume, 0.8F) && near(defaults.speakerLandVehicleVolume, 0.7F) &&
+           near(defaults.speakerBoostpackVolume, 1.0F) && near(defaults.speakerWeaponsVolume, 1.0F) &&
+           near(defaults.speakerSlateVolume, 1.0F) && near(defaults.speakerRadioVolume, 1.0F) &&
+           near(defaults.speakerScannerUIVolume, 1.0F) && near(defaults.speakerShipSystemsVolume, 1.0F) &&
+           near(defaults.speakerMenuSoundsVolume, 1.0F) && near(defaults.speakerCustomWeaponsVolume, 1.0F) &&
+           near(defaults.speakerDigipickVolume, 1.0F) && near(defaults.speakerCraftingVolume, 1.0F),
+        "all 12 speaker gains preserve the previous mix by default");
+    const auto oldMix = sds::loadConfig("SpeakerWeaponsVolume = 0.31\n");
+    expect(near(oldMix.speakerCustomWeaponsVolume, 0.31F), "old weapon volume applies once to custom weapons");
+    const auto mixed = sds::loadConfig(
+        "SpeakerCustomWeaponsVolume = 0.25\nSpeakerWeaponsVolume = 0.62\n"
+        "SpeakerSlateVolume = 0.09\nSpeakerRadioVolume = 0.17\nSpeakerShipSystemsVolume = 0.38\n"
+        "SpeakerMenuSoundsVolume = 0.54\nSpeakerScannerUIVolume = 0.43\n"
+        "SpeakerCraftingVolume = 0.86\nSpeakerDigipickVolume = 0.77\n"
+        "[[CustomWeapons]]\nSpeakerRadioVolume = 0.99\nSpeakerCustomWeaponsVolume = 0.12\n");
+    expect(near(mixed.speakerCustomWeaponsVolume, 0.25F) && near(mixed.speakerWeaponsVolume, 0.62F) &&
+        near(mixed.speakerSlateVolume, 0.09F) && near(mixed.speakerRadioVolume, 0.17F) &&
+        near(mixed.speakerShipSystemsVolume, 0.38F) && near(mixed.speakerMenuSoundsVolume, 0.54F) &&
+        near(mixed.speakerScannerUIVolume, 0.43F) && near(mixed.speakerCraftingVolume, 0.86F) &&
+        near(mixed.speakerDigipickVolume, 0.77F), "speaker gains use separate root keys in any order");
+    const auto bounded = sds::loadConfig(
+        "SpeakerWeaponsVolume = 0.64\nSpeakerCustomWeaponsVolume = nan\n"
+        "SpeakerSlateVolume = -9\nSpeakerRadioVolume = 15\nSpeakerShipSystemsVolume = -inf\n"
+        "SpeakerMenuSoundsVolume = nope\nSpeakerDigipickVolume = 0\nSpeakerCraftingVolume = 1e100\n");
+    expect(near(bounded.speakerSlateVolume, 0.0F) && near(bounded.speakerRadioVolume, 1.0F) &&
+        near(bounded.speakerCustomWeaponsVolume, 0.64F) && near(bounded.speakerShipSystemsVolume, 1.0F) &&
+        near(bounded.speakerMenuSoundsVolume, 1.0F) && near(bounded.speakerDigipickVolume, 0.0F) &&
+        near(bounded.speakerCraftingVolume, 1.0F), "clamp valid gains, reject nonfinite and malformed values");
+
+    expect(defaults.hapticsAutoMuteKeyboardMouse && defaults.triggersAutoDisableKeyboardMouse,
+        "feedback automatic switching defaults enabled for legacy TOML");
+    const auto feedbackOptOut = sds::loadConfig("HapticsAutoMuteKeyboardMouse = false\nTriggersAutoDisableKeyboardMouse = false");
+    expect(!feedbackOptOut.hapticsAutoMuteKeyboardMouse && !feedbackOptOut.triggersAutoDisableKeyboardMouse && feedbackOptOut.speakerAutoMuteKeyboardMouse,
+        "feedback opt-out parses independently of speaker");
+    expect(defaults.speakerAutoMuteKeyboardMouse, "SpeakerAutoMuteKeyboardMouse defaults true for legacy TOML");
+    expect(!sds::loadConfig("SpeakerAutoMuteKeyboardMouse = false").speakerAutoMuteKeyboardMouse,
+        "SpeakerAutoMuteKeyboardMouse parses false");
+    expect(sds::loadConfig("SpeakerAutoMuteKeyboardMouse = true").speakerAutoMuteKeyboardMouse,
+        "SpeakerAutoMuteKeyboardMouse parses true");
 
     expect(
         defaults.operatingMode == sds::OperatingMode::Full,

@@ -31,6 +31,7 @@ namespace sds
         void stop() noexcept override;
 
         void clearPlayback() noexcept override;
+        void clearCategory(SpeakerCategory category) noexcept override;
         void setSpeakerVolume(float volume) noexcept override;
 
         bool enqueue(

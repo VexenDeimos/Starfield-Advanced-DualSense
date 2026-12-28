@@ -66,6 +66,7 @@ namespace sds
         bool setPersistentPreparedPcm(PersistentPreparedSpeakerPcm voice) noexcept;
         bool clearPersistentPreparedPcm(std::uint64_t owner, bool force = false) noexcept;
         void clearSpeakerPlayback() noexcept;
+        void clearSpeakerCategory(SpeakerCategory category) noexcept;
         void setSpeakerVolume(float volume) noexcept;
         void setSpeakerPersistentInvalidationCallback(SpeakerPersistentInvalidationCallback callback);
 

@@ -32,7 +32,9 @@ for forbidden in [
     assert forbidden not in bridge, f"forbidden live fire bridge path present: {forbidden}"
 
 required_plugin = [
-    "0.3.01-voice-archive-manifest-probe",
+    "g_fireMarkerBridge = std::make_unique<sds::FireMarkerBridge>(\n            runtimeEmit,",
+    "g_eventRouter->dispatch(std::move(event))",
+    "g_fireMarkerBridge->start()",
     "FireMarkerBridge",
     "g_controller->enqueue(std::move(event))",
     "confirmed player animation markers",

@@ -80,10 +80,10 @@ int main()
 
     check(manager.setShipLaunchLandingRumble(true, "takeoff"),
         "takeoff sequence can start the shared launch/landing rumble");
-    check(backend->continuous.kind == sds::HapticContinuousKind::ShipPropulsion &&
-          std::abs(backend->continuous.gain - 0.30F) < 0.01F &&
+    check(backend->continuous.kind == sds::HapticContinuousKind::ShipBoost &&
+          std::abs(backend->continuous.gain - 1.00F) < 0.01F &&
           backend->continuous.level > 0.0F,
-        "takeoff rumble reuses the accepted ship engine texture at 0.30 gain");
+        "takeoff rumble uses the ship boost texture at full default gain");
 
     check(manager.setShipLaunchLandingRumble(false, "takeoff-boundary"),
         "verified takeoff boundary can stop the transition rumble");
@@ -96,8 +96,8 @@ int main()
         "landing load invalidates ordinary pilot haptic authority");
     check(manager.setShipLaunchLandingRumble(true, "landing"),
         "landing cinematic can start rumble after ordinary pilot authority is invalidated");
-    check(backend->continuous.kind == sds::HapticContinuousKind::ShipPropulsion &&
-          std::abs(backend->continuous.gain - 0.30F) < 0.01F,
+    check(backend->continuous.kind == sds::HapticContinuousKind::ShipBoost &&
+          std::abs(backend->continuous.gain - 1.00F) < 0.01F,
         "landing rumble remains active through cinematic post-load context");
 
     const auto commandCount = backend->commands.size();

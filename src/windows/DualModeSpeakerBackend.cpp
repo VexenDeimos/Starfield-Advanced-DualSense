@@ -214,6 +214,14 @@ clearPlayback() noexcept
     }
 }
 
+void sds::DualModeSpeakerBackend::clearCategory(SpeakerCategory category) noexcept
+{
+    // Clear both transports without reselecting or starting either one.
+    std::scoped_lock lock(_transportMutex);
+    if (_wiredBackend) _wiredBackend->clearCategory(category);
+    if (_bluetoothBackend) _bluetoothBackend->clearCategory(category);
+}
+
 void
 sds::DualModeSpeakerBackend::
 setSpeakerVolume(

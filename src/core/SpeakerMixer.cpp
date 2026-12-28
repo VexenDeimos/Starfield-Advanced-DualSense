@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/SpeakerMixer.h>
+#include <StarfieldDualSense/SpeakerInputActivity.h>
 
 #include <algorithm>
 #include <cmath>
@@ -42,6 +43,8 @@ bool sds::SpeakerMixer::add(const SpeakerCommand& command)
 
     Voice voice{};
     voice.prepared = false;
+    voice.category = command.category;
+    voice.level = command.level;
     voice.gain = std::clamp(command.gain, 0.0F, 4.0F);
     voice.frames.resize(frameCount);
     for (std::size_t i = 0; i < frameCount; ++i) {
@@ -76,7 +79,11 @@ bool sds::SpeakerMixer::addPrepared(const PreparedSpeakerPcm& pcm)
 {
     Voice voice{};
     voice.prepared = true;
+    voice.category = pcm.category;
+    voice.level = pcm.level;
     voice.frames = pcm.frames;
+    if (pcm.category == SpeakerCategory::Comms || pcm.category == SpeakerCategory::Radio)
+        voice.exclusiveVoice = pcm.exclusiveVoice;
     voice.gain = std::clamp(pcm.gain, 0.0F, 4.0F);
     return addVoice(std::move(voice));
 }
@@ -90,6 +97,8 @@ bool sds::SpeakerMixer::setPersistentPrepared(PersistentPreparedSpeakerPcm voice
 
         PersistentVoice persistent{};
         persistent.owner = voice.owner;
+        persistent.category = voice.category;
+        persistent.level = std::move(voice.level);
         persistent.gainScale = std::clamp(voice.gainScale, 0.0F, 4.0F);
 
         if (!voice.layers.empty()) {
@@ -134,23 +143,33 @@ void sds::SpeakerMixer::render(std::span<StereoSpeakerFrame> output) noexcept
 {
     std::fill(output.begin(), output.end(), StereoSpeakerFrame{});
 
+    const bool muted = speakerInputActivity().suppressed();
+    if (muted) {
+        // Radio also contains static. Keep only the submitted segment,
+        // even in the interval before the game thread clears other categories.
+        std::erase_if(_voices, [](const Voice& v) { return !v.exclusiveVoice; });
+    }
+    // Read each control once per render block. Volume edits must not
+    // restart speech or change the position of a sustained weapon loop.
     for (auto& voice : _voices) {
+        const float gain = voice.gain * voice.level.value();
         for (std::size_t outIndex = 0; outIndex < output.size() && voice.cursor < voice.frames.size();
              ++outIndex, ++voice.cursor) {
             const auto& frame = voice.frames[voice.cursor];
-            output[outIndex].left += frame.left * voice.gain * _globalVolume;
-            output[outIndex].right += frame.right * voice.gain * _globalVolume;
+            output[outIndex].left += frame.left * gain * _globalVolume;
+            output[outIndex].right += frame.right * gain * _globalVolume;
         }
     }
 
-    if (_persistent) {
+    if (_persistent && !muted) {
         auto& voice = *_persistent;
+        const float scale = voice.gainScale * voice.level.value();
         for (auto& layer : voice.layers) {
             if (!layer.pcm || layer.pcm->frames.empty()) {
                 continue;
             }
             const auto& source = *layer.pcm;
-            const float gain = source.gain * voice.gainScale * _globalVolume;
+            const float gain = source.gain * scale * _globalVolume;
             for (std::size_t outIndex = 0; outIndex < output.size(); ++outIndex) {
                 if (layer.cursor >= source.frames.size()) {
                     layer.cursor = layer.loopResumeFrame;
@@ -173,6 +192,25 @@ void sds::SpeakerMixer::render(std::span<StereoSpeakerFrame> output) noexcept
 void sds::SpeakerMixer::clearPrepared() noexcept
 {
     std::erase_if(_voices, [](const Voice& voice) { return voice.prepared; });
+}
+
+void sds::SpeakerMixer::clearPrepared(SpeakerCategory category) noexcept
+{
+    std::erase_if(_voices, [category](const Voice& voice) {
+        return voice.prepared && voice.category == category;
+    });
+}
+
+bool sds::SpeakerMixer::clearCategory(SpeakerCategory category) noexcept
+{
+    std::erase_if(_voices, [category](const Voice& voice) {
+        return voice.category == category;
+    });
+    if (_persistent && _persistent->category == category) {
+        _persistent.reset();
+        return true;
+    }
+    return false;
 }
 
 void sds::SpeakerMixer::clear() noexcept

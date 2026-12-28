@@ -191,7 +191,7 @@ int main()
     require(playback.observeWwise(makeObservation(0x27A3CE98u, 0x25u)),
         "first ship comms static variant routes from runtime game object");
     const auto firstStaticMedia = std::get<1>(submissions.back());
-    require(std::get<3>(submissions.back()) == sds::SpeakerCategory::Comms,
+    require(std::get<3>(submissions.back()) == sds::SpeakerCategory::Radio,
         "ship comms static carries Comms category");
 
     require(playback.observeWwise(makeObservation(0x27A3CE98u, 0x73u)),

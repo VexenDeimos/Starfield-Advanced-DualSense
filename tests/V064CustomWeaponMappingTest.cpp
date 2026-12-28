@@ -498,6 +498,7 @@ ReloadHapticsProfile = "Definitely Not A SAD Reload Profile"
     {
         std::string action{};
         std::uint32_t eventId{};
+        sds::WeaponSpeakerSource source{};
     };
 
     std::vector<Submission>
@@ -519,7 +520,7 @@ ReloadHapticsProfile = "Definitely Not A SAD Reload Profile"
 
     sds::WeaponSpeakerPlayback playback(
         [&](const sds::PreparedSpeakerPcm&,
-            std::string_view,
+            sds::WeaponSpeakerSource source,
             std::string_view action,
             std::uint32_t eventId,
             std::uint32_t,
@@ -527,7 +528,8 @@ ReloadHapticsProfile = "Definitely Not A SAD Reload Profile"
 
             submissions.push_back({
                 std::string(action),
-                eventId
+                eventId,
+                source
             });
 
             return true;
@@ -559,6 +561,8 @@ ReloadHapticsProfile = "Definitely Not A SAD Reload Profile"
     expect(
         !submissions.empty() &&
         submissions.back().action == "fire" &&
+        submissions.back().source.custom &&
+        submissions.back().source.weaponIdentity == "Grendel" &&
         submissions.back().eventId ==
             0x242CBC48u,
         "custom weapon uses Grendel firing speaker cue");
@@ -585,6 +589,8 @@ ReloadHapticsProfile = "Definitely Not A SAD Reload Profile"
     expect(
         !submissions.empty() &&
         submissions.back().action == "draw" &&
+        submissions.back().source.custom &&
+        submissions.back().source.weaponIdentity == "Maelstrom" &&
         submissions.back().eventId ==
             0xFFDDC978u,
         "Orion draw maps to Maelstrom draw");
@@ -607,6 +613,8 @@ ReloadHapticsProfile = "Definitely Not A SAD Reload Profile"
     expect(
         !submissions.empty() &&
         submissions.back().action == "bolt-out" &&
+        submissions.back().source.custom &&
+        submissions.back().source.weaponIdentity == "Maelstrom" &&
         submissions.back().eventId ==
             0x7F65DE86u,
         "Orion reload stage maps to Maelstrom reload stage");
@@ -629,9 +637,21 @@ ReloadHapticsProfile = "Definitely Not A SAD Reload Profile"
     expect(
         !submissions.empty() &&
         submissions.back().action == "holster" &&
+        submissions.back().source.custom &&
+        submissions.back().source.weaponIdentity == "Maelstrom" &&
         submissions.back().eventId ==
             0x5A51678Fu,
         "Orion holster maps to Maelstrom holster");
+
+    expect(
+        playback.observeGameEvent(builtinEquip) &&
+        playback.observeGameEvent(fired) &&
+        !submissions.empty() &&
+        submissions.back().action == "fire" &&
+        !submissions.back().source.custom &&
+        submissions.back().source.weaponIdentity == "Grendel" &&
+        submissions.back().eventId == 0x242CBC48u,
+        "original Grendel uses native volume even when a custom weapon borrows the same shot");
 
     // ========================================================
     // INDEPENDENT GLOBAL SWITCHES

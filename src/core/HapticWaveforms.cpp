@@ -153,7 +153,7 @@ sds::HapticWaveform sds::synthesizeHapticEffect(const HapticCommand& command, st
         duration = 0.110F;
         break;
     case HapticEffectKind::LandVehicleGunRecoil:
-        duration = 0.065F;
+        duration = 0.100F;
         break;
     }
     const auto frameCount = static_cast<std::size_t>(std::lround(duration * sampleRate));
@@ -488,13 +488,13 @@ sds::HapticWaveform sds::synthesizeHapticEffect(const HapticCommand& command, st
             const float finalFade = std::clamp((duration - t) / 0.012F, 0.0F, 1.0F);
             sample = (impact + structure) * finalFade;
         } else if (command.kind == HapticEffectKind::LandVehicleGunRecoil) {
-            const float crack = 0.46F * oscillator(182.0F, t) *
-                attack(t, 0.00055F) * std::exp(-t / 0.0075F);
-            const float body = 0.58F * oscillator(70.0F, t) *
-                attack(t, 0.0010F) * std::exp(-t / 0.026F);
-            const float mechanism = 0.22F * oscillator(112.0F, t) *
-                attack(t, 0.0008F) * std::exp(-t / 0.014F);
-            const float finalFade = std::clamp((duration - t) / 0.007F, 0.0F, 1.0F);
+            const float crack = 0.38F * oscillator(182.0F, t) *
+                attack(t, 0.00055F) * std::exp(-t / 0.012F);
+            const float body = 0.76F * oscillator(70.0F, t) *
+                attack(t, 0.0010F) * std::exp(-t / 0.048F);
+            const float mechanism = 0.20F * oscillator(112.0F, t) *
+                attack(t, 0.0008F) * std::exp(-t / 0.023F);
+            const float finalFade = std::clamp((duration - t) / 0.012F, 0.0F, 1.0F);
             sample = (crack + body + mechanism) * finalFade;
         } else if (command.kind == HapticEffectKind::IncomingDamageImpact) {
             if (gain < 0.60F) {

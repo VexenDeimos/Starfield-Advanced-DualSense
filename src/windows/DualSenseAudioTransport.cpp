@@ -6,6 +6,7 @@
 #include <StarfieldDualSense/HapticMixer.h>
 #include <StarfieldDualSense/MusicHapticsMixer.h>
 #include <StarfieldDualSense/HapticWaveforms.h>
+#include <StarfieldDualSense/SpeakerInputActivity.h>
 
 #include <Windows.h>
 #include <audioclient.h>
@@ -123,6 +124,7 @@ struct sds::DualSenseAudioTransport::Impl
     std::chrono::milliseconds reconnectInterval{ 2000 };
     HapticCommandQueue commands{};
     HapticMixer hapticMixer{};
+    std::uint64_t appliedHapticMuteEpoch{0};
     MusicHapticsMixer musicMixer{};
     enum class MusicControlKind : std::uint8_t { Add, StopPlayingId, Clear };
     struct MusicControlCommand
@@ -534,6 +536,22 @@ struct sds::DualSenseAudioTransport::Impl
 
         const auto now = std::chrono::steady_clock::now();
         auto fresh = commands.drainFresh(now, kMaxCommandAge);
+        const auto muteEpoch = speakerInputActivity().hapticMuteEpoch();
+        if (appliedHapticMuteEpoch != muteEpoch) {
+            hapticMixer = HapticMixer{};
+            appliedHapticMuteEpoch = muteEpoch;
+        }
+        std::erase_if(fresh, [&](const HapticCommand& command) {
+            return command.inputMuteEpoch != muteEpoch;
+        });
+        const bool hapticsMuted = speakerInputActivity().hapticsSuppressed();
+        if (hapticsMuted) {
+            // Discard finite effects rather than letting them replay when
+            // the player returns to the controller. Do not stop the shared
+            // speaker/audio worker or reset the music timeline.
+            fresh.clear();
+            hapticMixer = HapticMixer{};
+        }
         for (auto& command : fresh) {
             if (isMeleeImpactHapticEffect(command.kind) || command.kind == HapticEffectKind::IncomingDamageImpact) {
                 const auto kindName = hapticEffectKindName(command.kind);
@@ -556,8 +574,10 @@ struct sds::DualSenseAudioTransport::Impl
             }
             hapticMixer.add(synthesizeHapticEffect(command, 48000));
         }
-        hapticMixer.setContinuous(unpackHapticContinuousState(
-            continuousPacked.load(std::memory_order_acquire)));
+        if (!hapticsMuted) {
+            hapticMixer.setContinuous(unpackHapticContinuousState(
+                continuousPacked.load(std::memory_order_acquire)));
+        }
         logDropSummary(now);
 
         BYTE* raw = nullptr;
@@ -634,6 +654,13 @@ struct sds::DualSenseAudioTransport::Impl
             mixMusicUnderGameplay(hapticBlock, musicBlock);
         }
         std::vector<DualSenseAudioFrame> block(framesAvailable);
+        // Music still advances while muted, but only speaker channels reach
+        // the controller. Recheck the source just before final composition.
+        if (hapticsMuted || speakerInputActivity().hapticsSuppressed() ||
+            speakerInputActivity().hapticMuteEpoch() != muteEpoch) {
+            std::fill(hapticBlock.begin(), hapticBlock.end(), HapticFrame{});
+            hapticMixer = HapticMixer{};
+        }
         composeDualSenseAudioFrames(speakerBlock, hapticBlock, block);
 
         switch (sampleFormat) {
@@ -966,6 +993,8 @@ void sds::DualSenseAudioTransport::stopSpeakerClient() noexcept
 
 bool sds::DualSenseAudioTransport::enqueueHaptic(HapticCommand command) noexcept
 {
+    command.inputMuteEpoch = speakerInputActivity().hapticMuteEpoch();
+    if (speakerInputActivity().hapticsSuppressed()) return false;
     if (!_impl) {
         return false;
     }
@@ -1142,8 +1171,12 @@ bool sds::DualSenseAudioTransport::replacePreparedPcm(PreparedSpeakerPcm pcm) no
             }
         }
         std::scoped_lock lock(_impl->speakerQueueMutex, _impl->speakerMixerMutex);
-        _impl->preparedSpeakerPcm.clear();
-        _impl->speakerMixer.clearPrepared();
+        const auto category = pcm.category;
+        std::erase_if(_impl->preparedSpeakerPcm, [category](const PreparedSpeakerPcm& queued) {
+            return queued.category == category;
+        });
+        if (_impl->preparedSpeakerPcm.size() >= kMaxPreparedSpeakerChunks) return false;
+        _impl->speakerMixer.clearPrepared(category);
         _impl->preparedSpeakerPcm.push_back(std::move(pcm));
         return true;
     } catch (...) {
@@ -1194,6 +1227,31 @@ void sds::DualSenseAudioTransport::clearSpeakerPlayback() noexcept
 
     _impl->clearSpeakerState();
     _impl->reportPersistentInvalidation(SpeakerPersistentInvalidationReason::BackendStop);
+}
+
+void sds::DualSenseAudioTransport::clearSpeakerCategory(SpeakerCategory category) noexcept
+{
+    if (!_impl) return;
+    bool invalidated = false;
+    {
+        std::scoped_lock lock(_impl->speakerQueueMutex, _impl->speakerMixerMutex);
+        std::erase_if(_impl->speakerCommands, [category](const SpeakerCommand& command) {
+            return command.category == category;
+        });
+        std::erase_if(_impl->preparedSpeakerPcm, [category](const PreparedSpeakerPcm& pcm) {
+            return pcm.category == category;
+        });
+        if (_impl->pendingPersistent &&
+            _impl->pendingPersistent->kind == Impl::PersistentUpdateKind::Set &&
+            _impl->pendingPersistent->voice.category == category) {
+            _impl->pendingPersistent.reset();
+            invalidated = true;
+        }
+        invalidated = _impl->speakerMixer.clearCategory(category) || invalidated;
+    }
+    if (invalidated && category == SpeakerCategory::Weapons) {
+        _impl->reportPersistentInvalidation(SpeakerPersistentInvalidationReason::BackendStop);
+    }
 }
 
 bool sds::DualSenseAudioTransport::clearPersistentPreparedPcm(std::uint64_t owner, bool force) noexcept

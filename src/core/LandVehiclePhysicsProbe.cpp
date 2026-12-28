@@ -16,22 +16,16 @@ sds::LandVehiclePhysicsResult sds::LandVehiclePhysicsProbe::observe(
     }
 
     if (!_authorityActive || observation.authorityEpoch != _authorityEpoch) {
+        reset();
         _authorityActive = true;
         _authorityEpoch = observation.authorityEpoch;
-        _boostArmed = false;
-        _airborne = false;
-        _descending = false;
-        _peakDownwardSpeed = 0.0F;
-        _previousVerticalSpeed = 0.0F;
-        _touchdownRecoveryReferenceSpeed = 0.0F;
-        _previousVerticalSpeedValid = false;
-        _touchdownRecoveryPending = false;
     }
 
     result.authorityActive = true;
     result.authorityEpoch = _authorityEpoch;
     if (!observation.velocityReadable || !std::isfinite(observation.speed) ||
         !std::isfinite(observation.verticalSpeed)) {
+        _reboostRestSamples = 0;
         _previousVerticalSpeedValid = false;
         _touchdownRecoveryReferenceSpeed = 0.0F;
         _touchdownRecoveryPending = false;
@@ -43,6 +37,38 @@ sds::LandVehiclePhysicsResult sds::LandVehiclePhysicsProbe::observe(
     result.speed = observation.speed;
     result.verticalSpeed = observation.verticalSpeed;
 
+    const bool settled = std::fabs(observation.verticalSpeed) <= kGroundedVerticalThreshold;
+    const bool sharpRecovery = _previousVerticalSpeedValid &&
+        observation.verticalSpeed - _previousVerticalSpeed >=
+            (std::max)(kImpactRecoveryMinDelta, _peakDownwardSpeed * kImpactRecoveryPeakFraction);
+
+    // A late burst can slow a fall without reversing it. Wait for two fresh
+    // downward samples, then distinguish abrupt impact from gradual braking
+    // even if thrust took several samples to start changing the velocity.
+    const bool continuingFall = _previousVerticalSpeedValid &&
+        _previousVerticalSpeed <= kDescendingThreshold &&
+        observation.verticalSpeed <= _previousVerticalSpeed;
+    if (_checkingDescentBoost) {
+        if (_descending && sharpRecovery && (settled || _peakDownwardSpeed >= kImpactRecoveryMinPeak)) {
+            _checkingDescentBoost = false;  // Use ordinary impact confirmation below.
+        } else if (observation.verticalSpeed > kDescendingThreshold) {
+            _descending = false;
+            _peakDownwardSpeed = 0.0F;
+            if (observation.verticalSpeed >= kAirborneUpwardThreshold) {
+                _checkingDescentBoost = false;
+                result.transition = LandVehiclePhysicsTransition::Airborne;
+            }
+        }
+        if (!_checkingDescentBoost || !settled) {
+            _reboostRestSamples = 0;
+        } else if (++_reboostRestSamples >= kReboostRestSamples) {
+            // Insufficient evidence for a thump. Restore normal chassis feedback.
+            _checkingDescentBoost = false;
+            _airborne = false;
+            _reboostRestSamples = 0;
+        }
+    }
+
     if (_boostArmed && !_airborne && observation.verticalSpeed >= kAirborneUpwardThreshold) {
         _boostArmed = false;
         _airborne = true;
@@ -53,7 +79,8 @@ sds::LandVehiclePhysicsResult sds::LandVehiclePhysicsProbe::observe(
         result.transition = LandVehiclePhysicsTransition::Airborne;
     }
 
-    if (_airborne && !_descending && observation.verticalSpeed <= kDescendingThreshold) {
+    if (_airborne && !_descending && (!_checkingDescentBoost || continuingFall) &&
+        observation.verticalSpeed <= kDescendingThreshold) {
         _descending = true;
         _peakDownwardSpeed = -observation.verticalSpeed;
         _touchdownRecoveryReferenceSpeed = 0.0F;
@@ -64,7 +91,6 @@ sds::LandVehiclePhysicsResult sds::LandVehiclePhysicsProbe::observe(
     }
 
     if (_airborne && _descending) {
-        const bool settled = std::fabs(observation.verticalSpeed) <= kGroundedVerticalThreshold;
         const bool recoveryPersisted = _touchdownRecoveryPending &&
             observation.verticalSpeed >= _touchdownRecoveryReferenceSpeed - kImpactRecoveryPersistSlack;
 
@@ -83,15 +109,9 @@ sds::LandVehiclePhysicsResult sds::LandVehiclePhysicsProbe::observe(
                 _touchdownRecoveryReferenceSpeed = 0.0F;
             }
 
-            if (_previousVerticalSpeedValid && _peakDownwardSpeed >= kImpactRecoveryMinPeak) {
-                const float recoveryDelta = observation.verticalSpeed - _previousVerticalSpeed;
-                const float requiredRecovery = (std::max)(
-                    kImpactRecoveryMinDelta,
-                    _peakDownwardSpeed * kImpactRecoveryPeakFraction);
-                if (recoveryDelta >= requiredRecovery) {
-                    _touchdownRecoveryPending = true;
-                    _touchdownRecoveryReferenceSpeed = observation.verticalSpeed;
-                }
+            if (sharpRecovery && _peakDownwardSpeed >= kImpactRecoveryMinPeak) {
+                _touchdownRecoveryPending = true;
+                _touchdownRecoveryReferenceSpeed = observation.verticalSpeed;
             }
         }
     }
@@ -109,8 +129,17 @@ bool sds::LandVehiclePhysicsProbe::armVerticalBoost(std::uint64_t authorityEpoch
         return false;
     }
 
-    _boostArmed = true;
-    _airborne = false;
+    // A short boost near the apex may never reach the takeoff threshold
+    // again. Keep this confirmed flight, but still allow the thrust kick.
+    if (_airborne && !_descending && !_checkingDescentBoost) {
+        return true;
+    }
+
+    // Only a grounded launch needs to prove takeoff. In flight, discard
+    // pre-boost impact evidence and determine which way the rover moves.
+    _boostArmed = !_airborne;
+    _checkingDescentBoost = _airborne;
+    _reboostRestSamples = 0;
     _descending = false;
     _peakDownwardSpeed = 0.0F;
     _previousVerticalSpeed = 0.0F;
@@ -122,6 +151,8 @@ bool sds::LandVehiclePhysicsProbe::armVerticalBoost(std::uint64_t authorityEpoch
 
 void sds::LandVehiclePhysicsProbe::reset() noexcept
 {
+    _checkingDescentBoost = false;
+    _reboostRestSamples = 0;
     _authorityEpoch = 0;
     _authorityActive = false;
     _boostArmed = false;

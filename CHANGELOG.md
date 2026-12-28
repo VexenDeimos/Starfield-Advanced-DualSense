@@ -1,3 +1,45 @@
+## 1.0.0
+
+### DualSense Edge and Starborn powers
+
+- Added independent mappings for Left Fn, Right Fn, Left Back and Right Back over USB and Bluetooth. The included TOML assigns Inventory, Map, Cross and Square respectively.
+- Added an Edge editor with up to three simultaneous inputs per button, assignment validation, saved and pending values, and separate confirmations for restoring defaults and clearing assignments.
+- Added controller, keyboard, mouse, native Starfield, gyro and individual power choices. Organized the input lists and improved PlayStation prompt restoration after mapped input.
+- Added `Native.UsePower` for the equipped power and direct bindings for all 24 base-game Starborn powers. Equip a power first. Individual casts keep the equipped selection, use the learned rank, consume normal energy and trigger the game's low-energy warning.
+- Added first-press priority for overlapping power inputs, one cast per press, and protection against delayed casts after menus, focus changes and reconnects.
+- Fixed a case where an Edge shortcut mapped to a keyboard key stopped responding after physical keyboard use.
+
+### Gyro aiming, flight and driving
+
+- Added on-foot gyro aiming with While Aiming (L2), Always On and Weapon Drawn modes. Added independent axis sensitivity and inversion, maximum speed, deadzone, smoothing and controller-relative or gravity-relative aiming.
+- Added Gyro Toggle and Gyro Hold to the Edge editor. Added a separate gyro reset that preserves other settings and Edge assignments.
+- Enabled aiming through magnified scope transitions and allowed the full look-stick range at the default maximum speed.
+- Added optional ship pitch and yaw with separate tuning. Added optional land vehicle steering, forward and reverse tilt, neutral calibration, recentering and physical stick priority. The right stick retains camera control in the rover.
+
+### Controller speaker and input switching
+
+- Split recorded slates and radio or communications into independent Normal Speakers, Controller Only and Both selections. Added supported passing ship chatter and separate Ship Effects playback for supported ship weapons, including the Horizon cannon.
+- Added a master mix with 11 individual controller volume levels. Menu and scanner settings work independently, as do standard and custom weapon levels. Game volume stays unchanged.
+- Updated the Controller Speaker master switch to silence controller audio while preserving output preferences and routing new dialogue through game audio.
+- Added independent, default-on keyboard and mouse switching for speaker audio, haptics and trigger resistance. Edge-generated keyboard input keeps controller feedback active.
+- Preserved the current Controller Only voice clip when switching input devices. The next clip follows the active device. In Both mode, automatic muting affects only the controller copy.
+
+### Input, triggers and haptics
+
+- Fixed missed Bluetooth R2 pulls when firing through a magnified scope.
+- Fixed Bluetooth digipick controls. Holding the left stick repeats rotation at a slower rate than the D-pad. Right-stick nudges select one pattern at a time.
+- Improved independent L2 and R2 ship weapon pulses on USB and Bluetooth, including overlapping fire, returning from menus and retaining grip feedback.
+- Protected landing and takeoff effects from trigger input. Restored landing resistance when switching back to the controller during descent.
+- Corrected REV-8 landing feedback after extra boosts near the top of a jump or during descent. A renewed climb no longer produces a premature impact.
+- Improved USB startup and reconnect handling for the lightbar, vibration and adaptive triggers.
+
+### Settings and upgrading
+
+- Added Gyro and Edge ahead of Diagnostics and About. Shortened tab labels and made incomplete Edge assignments and unsaved edits easier to identify.
+- Added `KeepLogHistory` independently of `DebugLogging`. Both are off in the release configuration. The current log is overwritten on launch unless history is enabled, which retains up to ten previous logs.
+- Preserved the previous shared voice preference for radio and the previous weapon volume for custom profiles when loading older settings. An old TOML without Edge keys starts unmapped. Use **Edge → Restore SAD Defaults** to install the four included assignments.
+- Edge mapping and gyro support in this release require Starfield 1.16.244.0. Ship and land vehicle gyro are opt-in.
+
 ## 0.9.0 - 2026-12-08
 
 ### Adaptive trigger overhaul

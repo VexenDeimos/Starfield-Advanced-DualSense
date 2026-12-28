@@ -141,6 +141,7 @@ std::string_view sds::nativeUserEventForInputAction(InputAction action) noexcept
     case InputAction::OpenPowers: return "QuickPowers";
     case InputAction::OpenPhotoMode: return "Monocle";
     case InputAction::TogglePOV: return "TogglePOV";
+    case InputAction::UsePower: return "StarbornPower";
     default: return {};
     }
 }

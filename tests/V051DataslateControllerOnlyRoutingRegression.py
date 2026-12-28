@@ -147,20 +147,28 @@ check(
 
 check(
     "live policy samples previous and next speaker state",
-    "previousCommsEnabled" in plugin
-    and "previousOutputMode" in plugin
-    and "previousVoiceLanguage" in plugin
-    and "nextCommsEnabled" in plugin,
+    "const bool voicePolicyChanged = !g_appliedSpeakerLive" in plugin
+    and "sds::speakerCategoryEnabled(*g_appliedSpeakerLive, sds::SpeakerCategory::Comms) != commsEnabled" in plugin
+    and "sds::effectiveSpeakerOutputMode(*g_appliedSpeakerLive) != sds::effectiveSpeakerOutputMode(speakerLive)" in plugin
+    and "g_appliedSpeakerLive->speakerVoiceLanguage != speakerLive.speakerVoiceLanguage" in plugin,
 )
 
 check(
     "live language/output/comms changes invalidate stale dataslate state",
-    "previousVoiceLanguage !=" in plugin
-    and "previousOutputMode !=" in plugin
-    and "previousCommsEnabled != nextCommsEnabled" in plugin
-    and "g_dataslateVoiceQueue.clear();" in plugin
-    and "g_dataslatePlaybackDeadline = {};" in plugin
-    and "g_dataslateContinuationDeadline = {};" in plugin,
+    all(key in plugin.split("if (voicePolicyChanged) {", 1)[-1].split("// Only allow native", 1)[0]
+        for key in ("g_dataslateVoiceQueue.clear();", "g_dataslatePlaybackDeadline = {};",
+                    "g_dataslateContinuationDeadline = {};", "g_dataslateControllerVoiceActive.store(false")),
+)
+
+check(
+    "handoff preserves only a segment already routed away from native output",
+    "record.dataslateNativeSilent = routeDataslateNativeSilently;" in capture
+    and ".dataslateNativeSilent = record.dataslateNativeSilent" in capture
+    and "if (!dataslateQueued && committedSlate)" in plugin
+    and "g_speakerManager->submitCommittedSlate" in plugin
+    and "const bool controllerVoice = !autoMuted" in plugin
+    and "g_voiceHandoff.finishingSlate()" in plugin
+    and "request.dataslateNativeSilent || originalStopIssued" in plugin,
 )
 
 check(

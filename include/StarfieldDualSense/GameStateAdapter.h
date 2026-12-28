@@ -1,4 +1,5 @@
 #pragma once
+#include <StarfieldDualSense/BluetoothScopedR2.h>
 
 #include <StarfieldDualSense/Types.h>
 #include <StarfieldDualSense/FireMarkerTrace.h>
@@ -105,13 +106,32 @@ namespace sds
         void setLandVehicleMotionCallback(LandVehicleMotionCallback callback);
         void setLandVehicleSemanticCallback(LandVehicleSemanticCallback callback);
         [[nodiscard]] bool landVehicleReconCorrelationArmed() const noexcept { return _landVehicleCorrelationArmed.load(std::memory_order_acquire); }
+        [[nodiscard]] bool securityMenuOpen() const noexcept { return _securityMenuOpen.load(std::memory_order_acquire); }
         [[nodiscard]] bool mainMenuOpen() const noexcept { return _mainMenuOpen.load(std::memory_order_acquire); }
         [[nodiscard]] bool queueNativeInputAction(InputAction action) noexcept;
+        [[nodiscard]] bool nativeInputNeutral() const noexcept { return !_nativeInputSequencer.active() && !_pendingPhotoMode; }
         void pollNativeInputInjection() noexcept;
+        // Phase 3 Build 2: use the existing validated engine-owned event pool.
+        [[nodiscard]] bool dispatchEdgeCombatFrame(const NativeInputEmission& emission) noexcept {
+            return dispatchNativeInputFrame(emission);
+        }
+        // Phase 4 raw controller events: no preselected game action.
+        [[nodiscard]] bool dispatchEdgeControllerFrame(const NativeInputEmission& emission) noexcept {
+            return dispatchNativeInputFrame(emission);
+        }
         void dispatchBluetoothPhysicalInput(
             const TouchState& state,
             float deltaSeconds,
-            void* gamepadDevice = nullptr) noexcept;
+            void* gamepadDevice = nullptr,
+            bool allowSpecificPower = false,
+            float gyroX = 0.0F, float gyroY = 0.0F, float gyroSteering = 0.0F,
+            float gyroDrive = 0.0F) noexcept;
+        // Gyro B2: on-foot USB Look producer; caller verifies native delegate.
+        [[nodiscard]] bool dispatchUsbGyroLook(std::uint32_t deviceId,
+            float x, float y, std::uint8_t& previousDirection) noexcept;
+        [[nodiscard]] bool dispatchUsbGyroDrive(std::uint32_t deviceId,
+            float steering, float drive, std::uint8_t rawLeftX, std::uint8_t rawLeftY,
+            std::uint8_t& previousDirection) noexcept;
         void dispatchBluetoothScannerSticksAtNativePoll(
             const TouchState& state,
             float deltaSeconds,
@@ -177,6 +197,8 @@ namespace sds
         void drainIncomingDamageCorrelations(std::chrono::steady_clock::time_point now) noexcept;
         void clearLandVehicleProductionState(std::chrono::steady_clock::time_point when, bool emitRelease) noexcept;
         bool emit(GameEvent event, std::string_view diagnostic = {});
+        void publishShipTriggerSeatState(ShipTriggerSeatState state, std::chrono::steady_clock::time_point when);
+        void resetShipTriggerSeatObservation(std::chrono::steady_clock::time_point when);
         void log(std::string_view message) const noexcept;
 
         EmitCallback _emit{};
@@ -187,6 +209,7 @@ namespace sds
         bool _registered{ false };
         RE::BSTEventSource<RE::TESEquipEvent>* _l2EquipSource{ nullptr };
         std::atomic_bool _mainMenuOpen{ false };
+        std::atomic_bool _securityMenuOpen{ false };
         static constexpr std::size_t kMaxFireMarkerSources = 8;
         std::mutex _fireMarkerGraphMutex{};
         std::array<RE::BSTSmartPointer<RE::BSAnimationGraph>, kMaxFireMarkerSources> _fireMarkerGraphs{};
@@ -247,6 +270,9 @@ namespace sds
         ShipPropulsionProbe _shipPropulsionProbe{};
         std::chrono::steady_clock::time_point _nextShipPropulsionPoll{};
         std::chrono::steady_clock::time_point _nextShipLightbarSeatPoll{};
+        std::mutex _shipTriggerSeatMutex;
+        std::optional<ShipTriggerSeatState> _lastShipTriggerSeatState{};
+        std::chrono::steady_clock::time_point _lastShipTriggerSeatObservedAt{};
         bool _shipLightbarSeatKnown{ false };
         bool _shipLightbarSeatActive{ false };
         bool _hudMenuOpen{ false };
@@ -256,6 +282,8 @@ namespace sds
         NativeInputSequencer _nativeInputSequencer{};
         bool _pendingPhotoMode{ false };
         bool _monocleOpen{ false };
+        BluetoothScopedR2Route _btR2Route{};
+        std::atomic_bool _resetBtPollR2{false};
         std::chrono::steady_clock::time_point _photoModeDeadline{};
     };
 }

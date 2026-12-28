@@ -110,7 +110,7 @@ namespace sds
 
         // Exact authored radio/intercom static used by Starfield ship communications.
         // The Wwise event itself is stable; its runtime game object is not.
-        { 0x27A3CE98u, "VOC_SFX_ShipComms_Static", 0x0u, SpeakerCategory::Comms },
+        { 0x27A3CE98u, "VOC_SFX_ShipComms_Static", 0x0u, SpeakerCategory::Radio },
     }};
 
     [[nodiscard]] constexpr std::span<const UiSpeakerCueDefinition> uiSpeakerCueDefinitions() noexcept

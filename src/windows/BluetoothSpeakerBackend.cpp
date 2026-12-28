@@ -1590,6 +1590,16 @@ clearPlayback() noexcept
     }
 }
 
+void sds::BluetoothSpeakerBackend::clearCategory(SpeakerCategory category) noexcept
+{
+    if (!_impl) return;
+    try {
+        std::scoped_lock lock(_impl->mixerMutex);
+        (void)_impl->mixer.clearCategory(category);
+        _impl->wake.notify_all();
+    } catch (...) {}
+}
+
 void
 sds::BluetoothSpeakerBackend::
 setSpeakerVolume(
@@ -1678,7 +1688,7 @@ replacePreparedPcm(
         std::scoped_lock lock(
             _impl->mixerMutex);
 
-        _impl->mixer.clearPrepared();
+        _impl->mixer.clearPrepared(pcm.category);
 
         const bool accepted =
             _impl->mixer.addPrepared(

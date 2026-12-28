@@ -29,6 +29,17 @@ namespace
         return { event.text.data(), length };
     }
 
+    bool isShipFire(sds::GameEventType type) noexcept
+    {
+        using Type = sds::GameEventType;
+        return type == Type::ShipBallisticWeaponFired ||
+            type == Type::ShipLaserWeaponFired ||
+            type == Type::ShipParticleWeaponFired ||
+            type == Type::ShipMissileWeaponFired ||
+            type == Type::ShipEMWeaponFired ||
+            type == Type::ShipL2WeaponFired;
+    }
+
     std::uint8_t reloadBlockingMenuBit(std::string_view menu) noexcept
     {
         if (menu == "DataMenu") { return 0x01u; }
@@ -170,6 +181,8 @@ void sds::HapticsManager::applyLiveSettings(
         if (!settings.advancedHaptics) {
             _advancedHapticsEnabled.store(false, std::memory_order_release);
             if (wasEnabled && _backend) {
+                std::scoped_lock lock(_continuousMutex);
+                ++_shipTransition;
                 (void)_backend->setContinuous({});
             }
             return;
@@ -196,8 +209,10 @@ void sds::HapticsManager::applyLiveSettings(
         }
 
         HapticContinuousState continuous{};
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
+            transition = _shipTransition.load();
             if (_shipPilotActive || _shipLaunchLandingRumbleActive) {
                 continuous = composeShipContinuousLocked();
             } else if (_landVehicleProductionActive &&
@@ -209,7 +224,7 @@ void sds::HapticsManager::applyLiveSettings(
             }
         }
 
-        (void)_backend->setContinuous(continuous);
+        (void)submitContinuous(continuous, transition);
     } catch (...) {
         if (settings.advancedHaptics) {
             _advancedHapticsEnabled.store(false, std::memory_order_release);
@@ -364,10 +379,24 @@ void sds::HapticsManager::clearShipLaserLocked() noexcept
     _shipLaserLeaseDeadline = {};
 }
 
+bool sds::HapticsManager::submitContinuous(
+    HapticContinuousState state, std::uint64_t transition) noexcept
+{
+    // Publish outside the engine lock. A sample that lost ownership while
+    // queued must neither erase a new landing nor restart a finished one.
+    std::scoped_lock lock(_continuousMutex);
+    if (transition != _shipTransition.load() || !_advancedHapticsEnabled.load()) {
+        return true;
+    }
+    return _backend && _backend->setContinuous(state);
+}
+
 void sds::HapticsManager::stop() noexcept
 {
     if (_backend) {
         try {
+            std::scoped_lock lock(_continuousMutex);
+            ++_shipTransition;
             (void)_backend->setContinuous({});
             _backend->stop();
         } catch (...) {
@@ -398,6 +427,7 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
         std::optional<HapticCommand> command;
         std::optional<HapticContinuousState> continuous;
         bool contextHandled = false;
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
             const auto type = event.type;
@@ -417,6 +447,14 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
             } else if (reloadBit != 0u && type == GameEventType::MenuClosed) {
                 _reloadBlockingMenus.fetch_and(
                     static_cast<std::uint8_t>(~reloadBit), std::memory_order_acq_rel);
+            }
+
+            // Pilot HUD ownership ends before the landing cinematic does.
+            // A late weapon marker must not pulse, arm a laser, or take over
+            // continuous output. Keep processing fresh equipment metadata.
+            if (_shipLaunchLandingRumbleActive &&
+                (type == GameEventType::WeaponFired || isShipFire(type))) {
+                return true;
             }
 
             if (type == GameEventType::ShipPilotEntered ||
@@ -457,7 +495,7 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
                     clearShipLaserLocked();
                     clearOnFootContextStateLocked();
                     _shipContextSuppressed = _landVehicleContextActive;
-                    continuous = HapticContinuousState{};
+                    continuous = composeShipContinuousLocked();
                 }
                 contextHandled = true;
             } else if (type == GameEventType::LandVehicleContextEntered) {
@@ -527,7 +565,7 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
                     _shipBlockingMenuMask == 0 && _landVehicleProductionEpoch != 0) {
                     command = HapticCommand{
                         .kind = HapticEffectKind::LandVehicleGunRecoil,
-                        .gain = std::clamp(0.72F * _hapticStrength.load(std::memory_order_acquire), 0.0F, sds::kHapticOverdriveGainMax),
+                        .gain = std::clamp(1.00F * _hapticStrength.load(std::memory_order_acquire), 0.0F, sds::kHapticOverdriveGainMax),
                         .when = event.when,
                     };
                 }
@@ -554,6 +592,9 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
                     clearShipLaserLocked();
                 } else {
                     _shipBlockingMenuMask = static_cast<std::uint8_t>(_shipBlockingMenuMask & ~bit);
+                }
+                if (_shipLaunchLandingRumbleActive) {
+                    ++_shipTransition;
                 }
                 continuous = composeShipContinuousLocked();
                 contextHandled = true;
@@ -625,6 +666,7 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
                 contextHandled = true;
             } else if (type == GameEventType::ShipTouchdown) {
                 _shipLaunchLandingRumbleActive = false;
+                ++_shipTransition;
                 continuous = composeShipContinuousLocked();
                 command = HapticCommand{
                     .kind = HapticEffectKind::ShipTouchdownThump,
@@ -701,17 +743,19 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
                 // R2 value back into the engine and revoke its authorization.
                 // The first post-marker R2 sample resolves the pending start.
             } else if (!contextHandled &&
-                       (type == GameEventType::WeaponFired ||
-                        type == GameEventType::WeaponEquipped ||
-                        type == GameEventType::GamePaused ||
-                        type == GameEventType::MenuOpened ||
-                        type == GameEventType::MenuClosed ||
-                        type == GameEventType::Shutdown)) {
+                       (type == GameEventType::GamePaused || type == GameEventType::Shutdown ||
+                        (!_shipLaunchLandingRumbleActive &&
+                         (type == GameEventType::WeaponFired ||
+                          type == GameEventType::WeaponEquipped ||
+                          type == GameEventType::MenuOpened ||
+                          type == GameEventType::MenuClosed)))) {
                 continuous = _engine.handleRightTriggerInput(
                     type == GameEventType::Shutdown ? 0 : _lastR2);
             }
 
             if (!contextHandled && type == GameEventType::Shutdown) {
+                _shipLaunchLandingRumbleActive = false;
+                ++_shipTransition;
                 _shipPilotActive = false;
                 _landVehicleContextActive = false;
                 _shipContextSuppressed = false;
@@ -721,6 +765,7 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
                 _lastR2 = 0;
                 _lastR2When = {};
             }
+            transition = _shipTransition.load();
         }
 
         if (event.type == GameEventType::ShipBallisticWeaponFired) {
@@ -792,13 +837,18 @@ bool sds::HapticsManager::handle(GameEvent event) noexcept
         bool continuousSubmitted = false;
         bool crestSubmitted = false;
         if (_advancedHapticsEnabled.load(std::memory_order_acquire) && _backend && continuous) {
-            continuousSubmitted = _backend->setContinuous(*continuous);
+            continuousSubmitted = submitContinuous(*continuous, transition);
             if (!continuousSubmitted) {
                 log("Haptics: continuous state submission failed; HID features unaffected");
                 ok = false;
             }
         }
         if (_advancedHapticsEnabled.load(std::memory_order_acquire) && _backend && command) {
+            // A cinematic may have started between confirming the shot
+            // and posting its finite pulse. Touchdown remains independent.
+            if (isShipFire(event.type) && transition != _shipTransition.load()) {
+                return ok;
+            }
             crestSubmitted = _backend->enqueue(*command);
             if (!crestSubmitted) {
                 log("Haptics: command submission failed; HID features unaffected");
@@ -900,8 +950,10 @@ void sds::HapticsManager::handleLandVehicleMotionState(
     try {
         HapticContinuousState continuous{};
         bool submit = false;
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
+            transition = _shipTransition.load();
             if (!_landVehicleProductionActive || !_landVehicleContextActive || _shipPilotActive ||
                 _shipBlockingMenuMask != 0 || !state.authorityActive || state.authorityEpoch == 0) {
                 _landVehicleMotion = {};
@@ -964,7 +1016,7 @@ void sds::HapticsManager::handleLandVehicleMotionState(
             }
         }
 
-        if (submit && _advancedHapticsEnabled.load(std::memory_order_acquire) && _backend && !_backend->setContinuous(continuous)) {
+        if (submit && _advancedHapticsEnabled.load(std::memory_order_acquire) && _backend && !submitContinuous(continuous, transition)) {
             log("Haptics: REV-8 continuous submission failed; HID features unaffected");
         }
     } catch (...) {
@@ -982,8 +1034,10 @@ bool sds::HapticsManager::setLandVehicleBoostInput(
         std::optional<HapticCommand> kick{};
         bool changed = false;
 
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
+            transition = _shipTransition.load();
 
             bool& inputState =
                 vertical ?
@@ -1058,8 +1112,7 @@ bool sds::HapticsManager::setLandVehicleBoostInput(
         }
 
         bool submitted =
-            _backend->setContinuous(
-                continuous);
+            submitContinuous(continuous, transition);
 
         if (kick) {
             submitted =
@@ -1098,8 +1151,10 @@ bool sds::HapticsManager::handleShipPropulsionState(
     try {
         HapticContinuousState continuous{};
         bool submit = false;
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
+            transition = _shipTransition.load();
             if (_shipPilotActive && _shipContextSuppressed && _shipBlockingMenuMask == 0) {
                 _shipPropulsionRaw = mapShipPropulsionHaptics(state, 1.0F);
                 const bool accelerating = _shipEngineAccelerationGate.observe(
@@ -1130,7 +1185,7 @@ bool sds::HapticsManager::handleShipPropulsionState(
         if (!_advancedHapticsEnabled.load(std::memory_order_acquire) || !_backend) {
             return true;
         }
-        if (!_backend->setContinuous(continuous)) {
+        if (!submitContinuous(continuous, transition)) {
             log("Haptics: ship propulsion continuous submission failed; HID features unaffected");
             return false;
         }
@@ -1148,13 +1203,25 @@ bool sds::HapticsManager::setShipLaunchLandingRumble(
     try {
         HapticContinuousState continuous{};
         bool changed = false;
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
             if (_shipLaunchLandingRumbleActive != active) {
                 _shipLaunchLandingRumbleActive = active;
+                ++_shipTransition;
+                if (active) {
+                    clearShipLaserLocked();
+                    _lastR2 = 0;
+                    _lastR2When = {};
+                    _boostpackThrustActive = false;
+                    _cutterStartPending = false;
+                    _cutterHeartbeatArmed = false;
+                    (void)_engine.handleRightTriggerInput(0);
+                }
                 continuous = composeShipContinuousLocked();
                 changed = true;
             }
+            transition = _shipTransition.load();
         }
 
         if (!changed) {
@@ -1163,7 +1230,7 @@ bool sds::HapticsManager::setShipLaunchLandingRumble(
 
         bool submitted = true;
         if (_advancedHapticsEnabled.load(std::memory_order_acquire) && _backend) {
-            submitted = _backend->setContinuous(continuous);
+            submitted = submitContinuous(continuous, transition);
         }
 
         char delivery[320]{};
@@ -1198,8 +1265,15 @@ bool sds::HapticsManager::handleRightTriggerInput(
     try {
         HapticContinuousState state{};
         bool submitState = true;
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
+            transition = _shipTransition.load();
+            // No pilot HUD is required for landing. Do not submit on-foot
+            // state or retain a raw pull for a later weapon animation.
+            if (_shipLaunchLandingRumbleActive) {
+                return true;
+            }
             _lastR2 = r2;
             _lastR2When = when;
             if (_shipContextSuppressed) {
@@ -1244,7 +1318,7 @@ bool sds::HapticsManager::handleRightTriggerInput(
         if (!_advancedHapticsEnabled.load(std::memory_order_acquire) || !_backend || !submitState) {
             return true;
         }
-        if (!_backend->setContinuous(state)) {
+        if (!submitContinuous(state, transition)) {
             log("Haptics: continuous state submission failed; HID features unaffected");
             return false;
         }
@@ -1263,7 +1337,7 @@ bool sds::HapticsManager::emitWeaponReloadCue(
 {
     try {
         // The stage has already been authorized by the native weapon Wwise
-        // post and successfully handed to the controller-speaker queue.
+        // post, independently of controller-speaker admission.
         const auto cue = weaponReloadHapticForAction(action);
         if (!cue || !_advancedHapticsEnabled.load(std::memory_order_acquire) ||
             !_backend ||
@@ -1274,7 +1348,7 @@ bool sds::HapticsManager::emitWeaponReloadCue(
         float familyStrength = 0.0F;
         {
             std::scoped_lock lock(_engineMutex);
-            if (_shipContextSuppressed || _shipPilotActive || _landVehicleContextActive) {
+            if (_shipContextSuppressed || _shipPilotActive || _shipLaunchLandingRumbleActive || _landVehicleContextActive) {
                 return true;
             }
             // Same live TOML/SFSE weapon master, family toggle and family
@@ -1367,7 +1441,7 @@ bool sds::HapticsManager::emitBoostpackIgnition(
         std::optional<HapticCommand> command{};
         {
             std::scoped_lock lock(_engineMutex);
-            if (_shipContextSuppressed || _shipPilotActive || _landVehicleContextActive) {
+            if (_shipContextSuppressed || _shipPilotActive || _shipLaunchLandingRumbleActive || _landVehicleContextActive) {
                 return true;
             }
 
@@ -1413,7 +1487,7 @@ bool sds::HapticsManager::emitOnFootLanding(
         }
         {
             std::scoped_lock lock(_engineMutex);
-            if (_shipContextSuppressed || _shipPilotActive || _landVehicleContextActive) {
+            if (_shipContextSuppressed || _shipPilotActive || _shipLaunchLandingRumbleActive || _landVehicleContextActive) {
                 return true;
             }
         }
@@ -1442,9 +1516,11 @@ bool sds::HapticsManager::startBoostpackThrust() noexcept
 {
     try {
         HapticContinuousState state{};
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
-            if (_shipContextSuppressed || _shipPilotActive || _landVehicleContextActive) {
+            transition = _shipTransition.load();
+            if (_shipContextSuppressed || _shipPilotActive || _shipLaunchLandingRumbleActive || _landVehicleContextActive) {
                 _boostpackThrustActive = false;
                 return true;
             }
@@ -1457,7 +1533,7 @@ bool sds::HapticsManager::startBoostpackThrust() noexcept
             return true;
         }
 
-        if (!_backend->setContinuous(state)) {
+        if (!submitContinuous(state, transition)) {
             log("Haptics: boostpack thrust start failed; other controller features unaffected");
             return false;
         }
@@ -1477,8 +1553,10 @@ bool sds::HapticsManager::stopBoostpackThrust() noexcept
 {
     try {
         HapticContinuousState state{};
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
+            transition = _shipTransition.load();
             _boostpackThrustActive = false;
 
             if (_shipPilotActive || _shipLaunchLandingRumbleActive) {
@@ -1496,7 +1574,7 @@ bool sds::HapticsManager::stopBoostpackThrust() noexcept
             return true;
         }
 
-        if (!_backend->setContinuous(state)) {
+        if (!submitContinuous(state, transition)) {
             log("Haptics: boostpack thrust stop failed; other controller features unaffected");
             return false;
         }
@@ -1513,8 +1591,10 @@ bool sds::HapticsManager::tick(std::chrono::steady_clock::time_point now) noexce
         bool shipLaserExpired = false;
         bool landVehicleBoostExpired = false;
         HapticContinuousState state{};
+        std::uint64_t transition{};
         {
             std::scoped_lock lock(_engineMutex);
+            transition = _shipTransition.load();
 
             const bool forwardBoostExpired =
                 _landVehicleForwardBoostActive &&
@@ -1581,7 +1661,7 @@ bool sds::HapticsManager::tick(std::chrono::steady_clock::time_point now) noexce
         if (!_advancedHapticsEnabled.load(std::memory_order_acquire) || !_backend) {
             return true;
         }
-        if (!_backend->setContinuous(state)) {
+        if (!submitContinuous(state, transition)) {
             log(
                 landVehicleBoostExpired ?
                     "Haptics: REV-8 boost/thrust lease clear failed; HID features unaffected" :

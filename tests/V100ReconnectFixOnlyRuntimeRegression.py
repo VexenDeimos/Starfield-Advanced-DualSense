@@ -95,7 +95,9 @@ add("native presence-only disables touch polling",
 # Plugin runtime gates.
 add("plugin caches startup config",
     "std::optional<sds::Config> g_startupConfig" in plugin and
-    "g_startupConfig = loadRuntimeConfig();" in plugin)
+    "g_startupConfig = settings.config;" in plugin and
+    "const auto settings = readStartupSettings();" in plugin and
+    "configureRuntimeProfiles(settings);" in plugin)
 add("fix-only skips early UI/audio prewarm",
     "Main-menu UI speaker prewarm: SKIPPED reason=OperatingMode-ReconnectFixOnly" in plugin)
 add("plugin owns live reconnect-fix policy",

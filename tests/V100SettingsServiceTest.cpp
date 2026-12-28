@@ -1,9 +1,11 @@
 #include "StarfieldDualSense/SettingsService.h"
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -70,7 +72,7 @@ int main()
 {
     const auto path =
         std::filesystem::temp_directory_path() /
-        "sad-v100-settings-service-test.toml";
+        ("sad-v100-settings-service-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".toml");
 
     std::error_code ignored;
     std::filesystem::remove(path, ignored);
@@ -104,6 +106,15 @@ int main()
     expect(
         !settings.restartRequired(),
         "fresh load does not require restart");
+    expect(settings.current().hapticsAutoMuteKeyboardMouse && settings.current().triggersAutoDisableKeyboardMouse, "missing feedback preferences default enabled");
+    expect(settings.setBool("HapticsAutoMuteKeyboardMouse", false) &&
+        !settings.current().hapticsAutoMuteKeyboardMouse && settings.current().triggersAutoDisableKeyboardMouse, "haptics opt-out is independent");
+    expect(settings.setBool("TriggersAutoDisableKeyboardMouse", false) &&
+        !settings.current().triggersAutoDisableKeyboardMouse && !settings.restartRequired(), "trigger opt-out is live");
+    expect(settings.current().speakerAutoMuteKeyboardMouse, "missing auto mute key defaults enabled");
+    expect(settings.setBool("SpeakerAutoMuteKeyboardMouse", false) &&
+        !settings.current().speakerAutoMuteKeyboardMouse && !settings.restartRequired(),
+        "auto mute can opt out live without restart");
 
     expect(
         settings.setFloat(
@@ -213,6 +224,12 @@ int main()
         "SettingsService saves TOML");
 
     const auto saved = readAll(path);
+    expect(saved.find("HapticsAutoMuteKeyboardMouse = false") != std::string::npos &&
+        countText(saved,"HapticsAutoMuteKeyboardMouse =") == 1, "haptics opt-out saved once");
+    expect(saved.find("TriggersAutoDisableKeyboardMouse = false") != std::string::npos &&
+        countText(saved,"TriggersAutoDisableKeyboardMouse =") == 1, "trigger opt-out saved once");
+    expect(saved.find("SpeakerAutoMuteKeyboardMouse = false") != std::string::npos &&
+        countText(saved,"SpeakerAutoMuteKeyboardMouse =") == 1, "auto mute preference saved once");
 
     expect(
         saved.find(
@@ -304,6 +321,8 @@ int main()
     expect(
         reloaded.load(),
         "second service loads saved TOML");
+    expect(!reloaded.current().hapticsAutoMuteKeyboardMouse && !reloaded.current().triggersAutoDisableKeyboardMouse, "both feedback preferences survive reload");
+    expect(!reloaded.current().speakerAutoMuteKeyboardMouse, "auto mute preference survives reload");
 
     expect(
         reloaded.current().operatingMode ==
@@ -365,6 +384,8 @@ int main()
         "unknown string setting is rejected");
 
     reloaded.resetToDefaults();
+    expect(reloaded.current().hapticsAutoMuteKeyboardMouse && reloaded.current().triggersAutoDisableKeyboardMouse, "global defaults restore feedback switching");
+    expect(reloaded.current().speakerAutoMuteKeyboardMouse, "global defaults restore automatic mute");
 
     expect(
         reloaded.current().operatingMode ==
@@ -390,6 +411,112 @@ int main()
         reloaded.current().speakerVoiceLanguage ==
             sds::SpeakerVoiceLanguage::Auto,
         "reset restores speaker voice language Auto");
+
+    using Output=sds::VoiceOutputChoice;
+    for (bool master : {false,true}) {
+        for (bool comms : {false,true}) {
+            for (bool controllerOnly : {false,true}) {
+                const std::string mode=controllerOnly ? "ControllerOnly" : "Both";
+                const auto expected=!comms ? Output::NormalSpeakers :
+                    controllerOnly ? Output::ControllerOnly : Output::Both;
+                writeAll(path, std::string("ControllerSpeaker = ")+(master?"true":"false")+
+                    "\nSpeakerOutputMode = \""+mode+"\" # keep mode\nSpeakerComms = "+
+                    (comms?"true":"false")+" # keep voice\nSpeakerMenuSounds = false\n");
+                sds::SettingsService legacy(path);
+                expect(legacy.load() && legacy.voiceOutput()==expected && legacy.radioOutput()==expected,
+                    "both routes inherit legacy voice selection independently of the master");
+                legacy.setVoiceOutput(Output::NormalSpeakers);
+                expect(legacy.save() && legacy.reload() &&
+                    legacy.voiceOutput()==Output::NormalSpeakers && legacy.radioOutput()==expected &&
+                    !legacy.current().speakerComms &&
+                    legacy.current().controllerSpeaker==master && !legacy.current().speakerMenuSounds &&
+                    !legacy.restartRequired(),"Normal Speakers persists independently of other settings");
+                const auto text=readAll(path);
+                expect(text.find("SpeakerOutputMode = \""+mode+"\" # keep mode")!=text.npos &&
+                    text.find("SpeakerComms = false # keep voice")!=text.npos &&
+                    countText(text,"SpeakerOutputMode =")==1 && countText(text,"SpeakerComms =")==1 &&
+                    countText(text,"RadioOutput =")==1 && text.find("VoiceOutput =")==text.npos,"legacy mode, comments and TOML keys preserved");
+            }
+        }
+    }
+
+    const auto badRadio=sds::loadConfig("RadioOutput = \"bogus\"\nSpeakerComms = false\n");
+    expect(sds::resolvedRadioOutput(badRadio)==Output::NormalSpeakers,
+        "invalid radio route inherits the fully parsed legacy preference");
+    const auto earlyRadio=sds::loadConfig("RadioOutput = \"ControllerOnly\"\nSpeakerComms = false\n");
+    expect(sds::resolvedRadioOutput(earlyRadio)==Output::ControllerOnly &&
+        !sds::speakerCategoryEnabled(earlyRadio,sds::SpeakerCategory::Comms) &&
+        sds::speakerCategoryEnabled(earlyRadio,sds::SpeakerCategory::Radio),
+        "explicit radio route takes priority regardless of key order");
+
+    writeAll(path, "\xEF\xBB\xBF" "SpeakerComms = true # preserve\r\n"
+        "SpeakerOutputMode = \"ControllerOnly\"\r\n[[CustomWeapons]]\r\n"
+        "Name = \"test\"\r\nRadioOutput = \"NormalSpeakers\" # unrelated\r\n");
+    sds::SettingsService routes(path);
+    expect(routes.load() && routes.radioOutput()==Output::ControllerOnly,
+        "a nested key cannot override the root radio preference");
+    expect(!routes.setString("RadioOutput","Invalid") && routes.radioOutput()==Output::ControllerOnly,
+        "invalid live radio selection leaves active preference intact");
+    for (const auto slate : {Output::Both,Output::ControllerOnly,Output::NormalSpeakers}) {
+        routes.setVoiceOutput(slate);
+        for (const auto radio : {Output::NormalSpeakers,Output::Both,Output::ControllerOnly}) {
+            expect(routes.setString("RadioOutput",sds::voiceOutputToken(radio)) &&
+                routes.save() && routes.reload() && routes.voiceOutput()==slate &&
+                routes.radioOutput()==radio && !routes.restartRequired(),
+                "each slate and radio combination persists independently");
+            const auto& cfg=routes.current();
+            expect(sds::speakerCategoryEnabled(cfg,sds::SpeakerCategory::Comms)==(slate!=Output::NormalSpeakers) &&
+                sds::speakerCategoryEnabled(cfg,sds::SpeakerCategory::Radio)==(radio!=Output::NormalSpeakers),
+                "independent capture gates respect each destination");
+        }
+    }
+    const auto upgraded=readAll(path);
+    expect(upgraded.starts_with("\xEF\xBB\xBF" "SpeakerComms = false # preserve\r\nRadioOutput = \"ControllerOnly\"\r\n") &&
+        upgraded.find("RadioOutput = \"NormalSpeakers\" # unrelated\r\n")!=upgraded.npos &&
+        countText(upgraded,"RadioOutput =")==2,"upgrade writes one root key and preserves unrelated table keys");
+    routes.resetToDefaults();
+    routes.setVoiceOutput(Output::NormalSpeakers);
+    expect(routes.radioOutput()==Output::Both && routes.voiceOutput()==Output::NormalSpeakers,
+        "defaults also keep the choices independent");
+
+    const std::string nested = "[[CustomWeapons]]\r\nName = \"test\"\r\nSpeakerCustomWeaponsVolume = 0.12 # unrelated\r\n";
+    writeAll(path, "\xEF\xBB\xBF" "SpeakerWeaponsVolume = 0.46 # keep\r\n"
+        "SpeakerComms = false\r\nRadioOutput = \"Both\"\r\nSpeakerShipSystems = false\r\n" + nested);
+    sds::SettingsService mix(path);
+    expect(mix.load() && near(mix.current().speakerCustomWeaponsVolume, 0.46F) &&
+        mix.setFloat("SpeakerWeaponsVolume", 0.72F) && near(mix.current().speakerCustomWeaponsVolume, 0.46F) &&
+        mix.save() && mix.reload() && near(mix.current().speakerCustomWeaponsVolume, 0.46F) &&
+        near(mix.current().speakerWeaponsVolume, 0.72F), "legacy weapon levels separate and persist after first edit");
+    const auto migrated = readAll(path);
+    expect(migrated.starts_with("\xEF\xBB\xBF" "SpeakerWeaponsVolume = 0.72 # keep\r\n") &&
+        migrated.find(nested) != migrated.npos, "volume migration preserves BOM, comments and unrelated table values");
+
+    unsigned index = 0;
+    for (const auto& gain : sds::kSpeakerVolumeSettings) {
+        const float value = static_cast<float>(++index) * 0.05F;
+        expect(mix.setFloat(gain.key, -1.0F) && near(mix.current().*(gain.field), 0.0F) &&
+            mix.setFloat(gain.key, 2.0F) && near(mix.current().*(gain.field), 1.0F) &&
+            mix.setFloat(gain.key, value) && !mix.setFloat(gain.key, std::numeric_limits<float>::quiet_NaN()) &&
+            !mix.setFloat(gain.key, std::numeric_limits<float>::infinity()) && near(mix.current().*(gain.field), value),
+            gain.key);
+    }
+    expect(index == 12 && !mix.restartRequired() && mix.save() && mix.save() && mix.reload(),
+        "all volumes apply live and survive repeated saves");
+    const auto savedMix = readAll(path);
+    const auto rootMix = savedMix.substr(0, savedMix.find("[[CustomWeapons]]"));
+    index = 0;
+    for (const auto& gain : sds::kSpeakerVolumeSettings) {
+        const float value = static_cast<float>(++index) * 0.05F;
+        expect(near(mix.current().*(gain.field), value) &&
+            countText(rootMix, std::string(gain.key) + " =") == 1, "one independent root setting per volume");
+    }
+    expect(!mix.current().speakerShipSystems && mix.voiceOutput() == Output::NormalSpeakers &&
+        mix.radioOutput() == Output::Both, "gain changes preserve routing choices and disabled categories");
+    mix.resetToDefaults();
+    expect(mix.save() && mix.reload(), "save and reload reset volume levels");
+    for (const auto& gain : sds::kSpeakerVolumeSettings) {
+        expect(near(mix.current().*(gain.field), sds::Config::defaults().*(gain.field)), "reset restores default gain");
+    }
 
     std::filesystem::remove(path, ignored);
 

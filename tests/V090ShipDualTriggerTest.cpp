@@ -52,9 +52,43 @@ int main(){
     r.setMenu(true,true); r.setMenu(false);
     r.input(S::Right,true,t+2500ms);
     check(r.shot(11,110,F::Ballistic,t+2501ms)==S::Right,"DataMenu invalidates previous assignment");
+    // Bluetooth can deliver a delayed positive native sample after HID release.
+    // A second idle sample must revoke it without extending the 180 ms guard.
+    check(r.nativeDown(S::Other,3.0F/255.0F,true),"BT third weapon group unchanged");
+    check(r.nativeDown(S::Left,3.0F/255.0F,false),"USB small positive input unchanged");
+    for (auto stale : {S::Left,S::Right}) {
+        check(!r.nativeDown(stale,3.0F/255.0F,true) && !r.nativeDown(stale,12.0F/255.0F,true),
+            "BT low analog tail stays released");
+        check(r.nativeDown(stale,13.0F/255.0F,true),"BT early genuine native pull stays eligible");
+        const auto fresh = stale == S::Left ? S::Right : S::Left;
+        r.setPilot(true);
+        r.physical(stale,255,t,true);
+        check(r.shot(20,200,F::Laser,t+1ms)==S::None,"BT HID alone cannot authorize a shot");
+        r.input(stale,true,t+2ms);
+        check(r.shot(20,200,F::Laser,t+3ms)==stale,"BT first resolved isolated shot");
+        r.physical(stale,0,t+20ms,true);
+        r.input(stale,true,t+22ms);
+        r.physical(stale,12,t+23ms,true);
+        r.physical(fresh,255,t+30ms,true);
+        r.input(fresh,true,t+31ms);
+        check(r.shot(20,200,F::Laser,t+50ms)==S::None,"BT stale post cannot fire on the opposite side");
+        check(r.shot(21,201,F::Ballistic,t+202ms)==S::None,"BT late callback retains release guard");
+        r.physical(stale,0,t+203ms,true);
+        check(r.shot(21,201,F::Ballistic,t+203ms)==fresh,"BT idle reports let opposite side learn after guard");
+        r.physical(stale,255,t+250ms,true);
+        r.input(stale,true,t+251ms);
+        r.physical(stale,0,t+249ms,true);
+        check(r.shot(20,200,F::Laser,t+253ms)==stale,"BT old idle sample cannot revoke a new press");
+        check(r.shot(21,201,F::Ballistic,t+253ms)==fresh,"BT known simultaneous weapons remain independent");
+        check(r.shot(22,202,F::EM,t+254ms)==S::None,"BT unknown simultaneous shot stays blocked");
+    }
+    r.setPilot(true);
+    r.input(S::Left,true,t);
+    r.physical(S::Left,0,t+1ms);
+    check(r.shot(23,203,F::Particle,t+2ms)==S::Left,"USB keeps existing edge-based HID release");
     sds::EffectsEngine e;
     auto send=[&](E type, auto when, float value=0.0F, std::string_view menu={}){
-        sds::GameEvent ev{};ev.type=type;ev.when=when;ev.value=value;
+        sds::GameEvent ev{};ev.type=type;ev.when=when;ev.value=(type==E::ShipPilotEntered || type==E::ShipPilotResumed) ? 1.0F : value;
         std::copy_n(menu.begin(),std::min(menu.size(),ev.text.size()-1),ev.text.begin());
         return e.handle(ev).output;
     };

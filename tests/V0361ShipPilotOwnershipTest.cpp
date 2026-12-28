@@ -22,6 +22,7 @@ namespace
         sds::GameEvent result{};
         result.type = type;
         result.value = value;
+        if (type == sds::GameEventType::ShipPilotEntered || type == sds::GameEventType::ShipPilotResumed) result.value = 1.0F;
         return result;
     }
 

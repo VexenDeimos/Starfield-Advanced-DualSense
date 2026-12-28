@@ -8,6 +8,11 @@ namespace
 {
     void encodeTrigger(std::uint8_t* buffer, const sds::TriggerEffect& effect) noexcept
     {
+        // Default to the explicit documented Off command, including invalid effects.
+        // 0x00 is not the recognized neutral command. Never send debug/calibration
+        // modes from the ordinary runtime output encoder.
+        std::fill_n(buffer, 11, std::uint8_t{0});
+        buffer[0] = 0x05;
         switch (effect.mode) {
         case sds::TriggerEffectMode::ContinuousResistance:
             buffer[0] = 0x01;
@@ -44,7 +49,7 @@ namespace
                     packed |= static_cast<std::uint32_t>(strength - 1U) << (3U * i);
                 }
             }
-            // Match the established SAD neutral encoding for zero zones.
+            // Empty zones retain the explicit Off command.
             if (active == 0) break;
             buffer[0] = 0x21;
             buffer[1] = static_cast<std::uint8_t>(active);
@@ -73,14 +78,9 @@ namespace
         }
 
         case sds::TriggerEffectMode::Calibrate:
-            buffer[0] = 0xFC;
-            break;
-
         case sds::TriggerEffectMode::Off:
         default:
-            buffer[0] = 0x00;
-            buffer[1] = 0x00;
-            buffer[2] = 0x00;
+            // Explicit Off, including unsupported calibration requests.
             break;
         }
     }

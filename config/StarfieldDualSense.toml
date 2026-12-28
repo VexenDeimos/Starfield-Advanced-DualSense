@@ -1,5 +1,64 @@
-# Starfield DualSense v0.9.0
-#
+# Starfield DualSense v1.0.0
+
+# Gyro aiming. Choose "Aim" (L2), "Always" or "WeaponDrawn".
+GyroEnabled = true
+GyroActivationMode = "Aim"
+GyroHorizontalSensitivity = 1.0
+GyroVerticalSensitivity = 1.0
+# On-foot stick limit. 1.00 gives full travel and 0.75 restores the earlier cap.
+GyroMaximumSpeed = 1.0
+GyroDeadzone = 65.0
+GyroSmoothingMs = 18.0
+GyroInvertHorizontal = false
+GyroInvertVertical = false
+# Choose "Controller" or "Gravity".
+GyroAimingSpace = "Controller"
+
+# Ship and land vehicle controls also require GyroEnabled.
+GyroShipEnabled = false
+GyroLandVehicleEnabled = false
+GyroShipHorizontalSensitivity = 2.0
+GyroShipVerticalSensitivity = 2.0
+GyroShipMaximumSpeed = 1.0
+GyroShipDeadzone = 65.0
+GyroShipSmoothingMs = 18.0
+GyroShipInvertHorizontal = false
+GyroShipInvertVertical = false
+GyroLandSensitivity = 1.0
+GyroLandMaximumSteering = 1.0
+GyroLandDeadzoneDegrees = 5.0
+GyroLandFullTurnDegrees = 30.0
+GyroLandSmoothingMs = 50.0
+GyroLandInvertSteering = false
+# Drive uses calibrated forward/back tilt only when land gyro is enabled.
+GyroLandTiltDrive = true
+GyroLandDriveDeadzoneDegrees = 6.0
+GyroLandFullDriveDegrees = 22.0
+GyroLandMaximumDrive = 1.0
+GyroLandInvertDrive = false
+
+# DualSense Edge mappings (edit in SAD settings or reload TOML in-game).
+# SAD defaults for new configurations; existing custom TOML is not overwritten.
+# Missing/invalid assignments do not emit input.
+# Up to three Controller/Keyboard/Mouse/Native targets, separated by +.
+# At most one Native action per binding. Use "None" or "" to unassign.
+# Keyboard: A-Z, 0-9, F1-F12, LeftCtrl, RightCtrl, LeftShift, RightShift,
+# Tab, Enter, Escape, Space, Backspace, arrows (Up/Down/Left/Right),
+# Home, End, Insert, Delete, PageUp, PageDown, and named punctuation.
+# Mouse: MouseLeft, MouseRight, MouseMiddle, MouseX1, MouseX2.
+# Controller: Cross, Circle, Square, Triangle, DpadUp/Down/Left/Right,
+# L1, R1, L3, R3, Options. Only one D-pad direction per binding.
+# Native: Inventory, Map, Aim, Fire, Missions, Skills, Powers, DataMenu,
+# TogglePOV, PhotoMode, UsePower (currently equipped power). Alt/Win reserved.
+# Equip a Starborn power before using individual power mappings. Each assigned
+# power must be learned. Using it leaves the equipped power unchanged.
+# Example: "Native.Aim+Keyboard.RightCtrl+Mouse.MouseX2"
+EdgeMappingsEnabled = true
+EdgeLeftFn = "Native.Inventory"
+EdgeRightFn = "Native.Map"
+EdgeLeftBack = "Controller.Cross"
+EdgeRightBack = "Controller.Square"
+
 # =============================================================================
 # SYNTAX NOTES
 # =============================================================================
@@ -27,6 +86,8 @@ DualSenseReconnectFix = true
 # ADAPTIVE TRIGGERS
 # =============================================================================
 AdaptiveTriggers = true
+# Temporarily release adaptive triggers while using a keyboard/mouse.
+TriggersAutoDisableKeyboardMouse = true
 # Custom weapons use ControllerFeedbackProfile for R2 and inherited L2.
 # An optional L2TriggerProfile in [[CustomWeapons]] overrides L2 only.
 # Independent of CustomWeaponsEnabled (custom weapon vibration).
@@ -40,6 +101,8 @@ TriggerStrength = 1.0
 # Master gameplay haptic feedback.
 # USB uses DualSense advanced audio haptics; Bluetooth uses SAD compatible rumble.
 AdvancedHaptics = true
+# Temporarily mute SAD vibration and music haptics while using a keyboard/mouse.
+HapticsAutoMuteKeyboardMouse = true
 # Overall gameplay-haptic strength. Valid range: 0.0-3.0
 # 1.0 preserves SAD's standard tuning exactly.
 # 2.0 preserves the first overdrive level; values above 2.0 enter the extreme range up to 3.0.
@@ -151,50 +214,64 @@ MusicHapticsStrength = 0.1
 # Supported over both USB and Bluetooth.
 # =============================================================================
 ControllerSpeaker = true
+# Physical keyboard or mouse input mutes the controller speaker. A voice
+# segment already playing only on the controller can finish there.
+# DualSense input restores enabled sounds without changing the saved master.
+SpeakerAutoMuteKeyboardMouse = true
 # Master controller-speaker volume. Valid range: 0.0-1.0
+# Each category volume scales only its controller sound from 0.0 to 1.0.
+# At 1.0, the original sound level is preserved. Game audio is unaffected.
 SpeakerVolume = 0.8
 
-# REMOTE/RADIO VOICE ONLY. This does not affect weapon sounds.
-# Valid values: "Both" or "ControllerOnly"
-# "Both" = qualifying remote/radio VO through normal Starfield audio and the
-#          controller speaker.
-# "ControllerOnly" = qualifying remote/radio VO is removed from normal output
-#                    only after controller playback is accepted.
+# Slate Output keeps the original two settings for recorded audio slates.
+# Normal Speakers uses SpeakerComms = false and preserves the mode below.
+# Controller Only uses SpeakerComms = true and SpeakerOutputMode = "ControllerOnly".
+# Both uses SpeakerComms = true and SpeakerOutputMode = "Both".
+# The ControllerSpeaker master switch overrides this choice when disabled.
 SpeakerOutputMode = "ControllerOnly"
-
-# Remote/radio communications through the controller speaker.
-# Set false to keep radio/comms voice completely off the controller.
 SpeakerComms = true
+SpeakerSlateVolume = 1.0
 
-# Language used for remote/radio controller-speaker voice.
+# Radio and ship chatter use "NormalSpeakers", "ControllerOnly" or "Both".
+# Older configurations inherit the shared voice preference until first saved.
+RadioOutput = "ControllerOnly"
+SpeakerRadioVolume = 1.0
+
+# Voice language for controller-speaker slates and radio calls.
 # Valid values: "English", "Auto", "French", "German", "Spanish", "Japanese"
 # Auto is the default and follows Starfield's supported voice language.
-# Auto follows Starfield's current supported voice language.
 SpeakerVoiceLanguage = "Auto"
+
+# Ship Effects plays supported ship weapon sounds independently of RadioOutput.
+SpeakerShipSystems = true
+SpeakerShipSystemsVolume = 1.0
 
 # Scanner/interface sounds routed to the controller speaker.
 SpeakerScannerUI = true
+SpeakerScannerUIVolume = 1.0
 
 # Supported Data Menu and other menu UI cues through the controller speaker.
 # Independent of Scanner/UI sounds.
 SpeakerMenuSounds = true
+SpeakerMenuSoundsVolume = 1.0
 
 # Weapon sounds remain additive to Starfield's normal weapon mix.
 SpeakerWeapons = true
+SpeakerWeaponsVolume = 1.0
+
 # Allow custom weapons to borrow existing SAD controller-speaker profiles
 # through SpeakerAudioProfile and HandlingSpeakerAudioProfile in [[CustomWeapons]].
 CustomWeaponSpeakerAudioEnabled = true
-# Weapon-only controller-speaker volume. Valid range: 0.0-1.0
-SpeakerWeaponsVolume = 1.0
+# Older configurations inherit the weapon volume until the first save.
+SpeakerCustomWeaponsVolume = 1.0
 
 # Digipick sounds, including engagement/equip, minigame cues, and Undo.
 SpeakerDigipick = true
+SpeakerDigipickVolume = 1.0
 
 # Supported crafting/research station sounds.
 SpeakerCrafting = true
-
-# Supported ship-system controller-speaker sounds (separate category switch).
-SpeakerShipSystems = true
+SpeakerCraftingVolume = 1.0
 
 # REV-8 controller-speaker audio: real vehicle engine/gun/boost WEMs.
 SpeakerLandVehicle = true
@@ -230,7 +307,11 @@ CreateButtonAction = "OpenPhotoMode"
 # =============================================================================
 # DIAGNOSTICS
 # =============================================================================
+# KeepLogHistory applies on the next launch and works independently of DebugLogging.
+# false overwrites StarfieldDualSense.log and leaves existing backups alone.
+# true saves up to ten previous sessions as StarfieldDualSense.1.log through .10.log.
 DebugLogging = false
+KeepLogHistory = false
 
 # =============================================================================
 # POWER

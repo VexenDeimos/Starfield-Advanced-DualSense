@@ -61,10 +61,12 @@ bool containsLine(const std::vector<std::string>& lines, std::string_view needle
 
 int main()
 {
-    constexpr std::array<std::pair<std::uint32_t, std::string_view>, 10> expected{{
+    constexpr std::array<std::pair<std::uint32_t, std::string_view>, 12> expected{{
         { 0x05234A32u, "UIMenuGeneralFocus" },
         { 0x5C8034FCu, "UIMenuGeneralOK" },
         { 0x7956E9B0u, "UIMenuGeneralCancel" },
+        { 0x297426A6u, "UIMenuDashboardOpen" },
+        { 0x42BF2272u, "UIMenuDashboardClose" },
         { 0x12D8B183u, "UIMenuMonocleOpen" },
         { 0x1F770B61u, "UIMenuMonocleClose" },
         { 0xF488F841u, "UIMenuSkillsSkillFocus" },
@@ -75,10 +77,10 @@ int main()
     }};
 
     const auto catalog = sds::uiSpeakerCueDefinitions();
-    require(catalog.size() >= expected.size(), "v0.3.59 approved ten-cue prefix is retained in expanded production catalog");
+    require(catalog.size() >= expected.size(), "twelve UI cues include Data Menu open and close");
     for (std::size_t i = 0; i < expected.size(); ++i) {
-        require(catalog[i].eventId == expected[i].first, "v0.3.59 preserves approved UI event order");
-        require(catalog[i].expectedEventName == expected[i].second, "v0.3.59 preserves exact approved Wwise names");
+        require(catalog[i].eventId == expected[i].first, "UI catalog preserves approved UI event order");
+        require(catalog[i].expectedEventName == expected[i].second, "UI catalog preserves exact approved Wwise names");
         require(catalog[i].requiredGameObjectId == 0x3u, "all promoted UI cues remain scoped to game object 0x3");
     }
     require(!sds::isPromotedUiSpeakerEvent(0x06D80D5Eu), "UIItemFocus remains excluded from production playback");

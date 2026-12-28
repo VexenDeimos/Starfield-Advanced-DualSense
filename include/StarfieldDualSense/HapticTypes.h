@@ -179,5 +179,7 @@ namespace sds
         HapticEffectKind kind{ HapticEffectKind::EonSnap };
         float gain{ 1.0F };
         std::chrono::steady_clock::time_point when{};
+        // Assigned at USB output admission, not by gameplay producers.
+        std::uint64_t inputMuteEpoch{0};
     };
 }

@@ -14,15 +14,15 @@ required = [
 for path in required:
     assert path.exists(), f"v0.3.07 required file missing: {path.relative_to(root)}"
 
-assert '0.3.07-remote-vo-controller-playback' in plugin
-assert xmake.count('set_version("0.3.7")') >= 2
+assert 'kVersion = "1.0.0"' in plugin
+assert xmake.count('set_version("1.0.0")') >= 2
 assert '#include <StarfieldDualSense/RemoteVoSpeakerPlayback.h>' in plugin
 assert 'prepareRemoteVoControllerPlayback(decodeResult)' in plugin
 assert 'SpeakerCategory::Comms' in plugin
 assert 'g_speakerManager->submitCaptured' in plugin
-assert 'Voice controller playback: submit=' in plugin
+assert 'Voice controller playback: seq=%llu submit=' in plugin
 assert 'resample=44100-to-48000' in plugin
-assert 'playback=one-shot-controller-speaker' in plugin
+assert 'playback=continuous-controller-speaker replaceActive=yes' in plugin
 assert 'src/core/RemoteVoSpeakerPlayback.cpp' in xmake
 assert 'target("sds-remote-vo-speaker-playback-tests"' in xmake
 assert 'tests/RemoteVoSpeakerPlaybackTest.cpp' in xmake
@@ -30,4 +30,4 @@ assert 'payloadEnd == scanEnd' in structure_source
 assert 'makeSyntheticWemWithUnpaddedOddFinalData' in structure_test
 assert 'assert(oddFinal.scanComplete)' in structure_test
 
-print("PASS v0.3.07 remote VO controller playback regression")
+print("PASS remote VO controller playback regression")

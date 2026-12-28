@@ -10,6 +10,19 @@ namespace sds
     inline constexpr std::uint32_t kDataslateVoEventId = 0xBDB11FAAu;
     inline constexpr std::uint32_t kFaceToFaceVoEventId = 0x5E6C95CEu;
 
+    // Two file-backed voices seen during flight. They may enter the
+    // normal source callback, but need an additional live flight check.
+    [[nodiscard]] constexpr bool isShipChatterEvent(std::uint32_t id) noexcept
+    {
+        return id == 0x59747D8Au || id == 0xED8BE7E7u;
+    }
+
+    [[nodiscard]] constexpr bool shipChatterAllowed(bool pilot, bool valid, bool landed,
+        bool docked, bool blocked, bool transition) noexcept
+    {
+        return pilot && valid && !landed && !docked && !blocked && !transition;
+    }
+
     struct VoMirrorQualificationProfile
     {
         std::uint32_t eventId{ kRemoteCommsVoEventId };
@@ -66,6 +79,9 @@ namespace sds
         std::uint64_t sequence{ 0 };
         std::int64_t captureSteadyMicros{ 0 };
         std::uint32_t originalPlayingId{ 0 };
+        bool dataslateNativeSilent{ false };
+        std::uint64_t inputEpoch{};
+        bool inputSuppressed{};
     };
 
     [[nodiscard]] bool qualifiesRemoteVoCandidate(
@@ -74,6 +90,13 @@ namespace sds
 
     [[nodiscard]] bool qualifiesRemoteCommsVoCandidate(
         const RemoteVoMirrorCandidate& candidate) noexcept;
+
+    [[nodiscard]] inline bool qualifiesShipChatterCandidate(
+        const RemoteVoMirrorCandidate& candidate) noexcept
+    {
+        return isShipChatterEvent(candidate.eventId) &&
+            qualifiesRemoteVoCandidate(candidate, {candidate.eventId, false});
+    }
 
     class OneShotRemoteVoMirrorGate
     {

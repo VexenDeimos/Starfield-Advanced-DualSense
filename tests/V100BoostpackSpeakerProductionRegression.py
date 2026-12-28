@@ -10,6 +10,7 @@ def read(rel):
 speaker_types = read("include/StarfieldDualSense/SpeakerTypes.h")
 live = read("include/StarfieldDualSense/ControllerSpeakerLiveSettings.h")
 manager = read("src/core/ControllerSpeakerManager.cpp")
+mixer = read("src/core/SpeakerMixer.cpp")
 cache_h = read("include/StarfieldDualSense/BoostpackSpeakerPreparedCache.h")
 cache_cpp = read("src/core/BoostpackSpeakerPreparedCache.cpp")
 play_h = read("include/StarfieldDualSense/BoostpackSpeakerPlayback.h")
@@ -25,8 +26,10 @@ checks = [
     ("live SpeakerBoostpack consumer exists", "speakerBoostpack" in live),
     ("live SpeakerBoostpackVolume consumer exists", "speakerBoostpackVolume" in live),
     ("boostpack category gate exists", "case SpeakerCategory::Boostpack" in live),
-    ("manager applies boostpack sub-volume", "pcm.gain *= _live.speakerBoostpackVolume" in manager),
-    ("manager persistent path also applies boostpack sub-volume", "voice.gainScale *= _live.speakerBoostpackVolume" in manager),
+    ("manager publishes boostpack volume separately", "set(SpeakerCategory::Boostpack, live.speakerBoostpackVolume)" in manager),
+    ("mixer applies the live level to both paths",
+     "pcm.level = levelFor(category," in manager and "voice.level = levelFor(category," in manager
+     and "voice.gain * voice.level.value()" in mixer and "voice.gainScale * voice.level.value()" in mixer),
     ("real event constant is shared", "BoostpackFeedbackAuthority::kThrustEventId" in cache_h + play_cpp + backend),
     ("player object is shared", "BoostpackFeedbackAuthority::kPlayerGameObjectId" in play_cpp),
     ("prepared cache validates real boostpack WEM paths", "isBoostpackSpeakerMediaPath" in cache_h + cache_cpp),

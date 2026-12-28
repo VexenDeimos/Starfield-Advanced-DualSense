@@ -1,4 +1,5 @@
 #include <StarfieldDualSense/HidOutputOwnership.h>
+#include <StarfieldDualSense/UsbInitialOwnershipRefresh.h>
 #include <StarfieldDualSense/DualSenseReports.h>
 #include <StarfieldDualSense/FireMarkerStageCounters.h>
 #include <StarfieldDualSense/FireMarkerSourceScope.h>
@@ -223,6 +224,31 @@ int main()
             (report[2] & 0x10U) == 0);
         check("preserves unrelated native flags1 bits after player-indicator arbitration",
             report[2] == 0x43U);
+    }
+
+    {
+        using Retry = sds::UsbInitialOwnershipRefresh;
+        using namespace std::chrono_literals;
+        const Retry::Clock::time_point start{};
+        Retry retry;
+        check("initial ownership retry starts inactive", !retry.pending());
+        retry.arm(start);
+        check("initial ownership retry waits 500ms", !retry.takeDue(start + 499ms, true));
+        for (int delay : Retry::delaysMs) {
+            const auto now = start + std::chrono::milliseconds(delay);
+            check("initial ownership retry runs at scheduled deadline", retry.takeDue(now, true));
+            check("initial ownership retry does not repeat at same deadline", !retry.takeDue(now, true));
+        }
+        check("initial ownership retry expires after bounded scan count", !retry.pending() && !retry.takeDue(start + 90s, true));
+        retry.arm(start);
+        check("initial ownership retry collapses missed deadlines", retry.takeDue(start + 25s, true) && !retry.takeDue(start + 25s, true));
+        check("initial ownership retry stops once writer filtered or trace inactive", !retry.takeDue(start + 26s, false) && !retry.pending());
+        check("initial ownership retry cannot restart after success", !retry.takeDue(start + 30s, true));
+        retry.arm(start);
+        retry.cancel();
+        check("disconnect/handoff cancels initial ownership retry", !retry.pending() && !retry.takeDue(start + 1s, true));
+        retry.arm(start + 100s);
+        check("new arm uses new time base", !retry.takeDue(start + 100s, true) && retry.takeDue(start + 100500ms, true));
     }
 
     return failures == 0 ? 0 : 1;

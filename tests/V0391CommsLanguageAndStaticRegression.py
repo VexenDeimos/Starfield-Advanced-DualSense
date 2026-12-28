@@ -46,9 +46,9 @@ assert "kRemoteCommsDialogueVoMirrorProfile" in remote_cpp
 assert "qualifiesRemoteCommsVoCandidate" in remote_cpp
 assert "qualifiesRemoteCommsVoCandidate(candidate)" in audio_capture
 
-# Exact authored ship-comms static event is routed as Comms with no fixed
+# Exact authored ship-comms static event is routed as Radio with no fixed
 # runtime game object.
-assert '{ 0x27A3CE98u, "VOC_SFX_ShipComms_Static", 0x0u, SpeakerCategory::Comms }' in catalog
+assert '{ 0x27A3CE98u, "VOC_SFX_ShipComms_Static", 0x0u, SpeakerCategory::Radio }' in catalog
 
 # ControllerOnly suppresses original PC static only after successful
 # controller submission. Failed submission therefore remains fail-safe.
@@ -56,7 +56,7 @@ static_event_pos = plugin.index("observation.eventId == 0x27A3CE98u")
 static_stop_region = plugin[static_event_pos - 200:static_event_pos + 500]
 
 assert "if (submitted &&" in static_stop_region
-assert "g_speakerManager->outputMode()" in static_stop_region
+assert "g_speakerManager->radioOutputMode()" in static_stop_region
 assert "sds::SpeakerOutputMode::ControllerOnly" in static_stop_region
 assert "observation.returnedPlayingId != 0u" in static_stop_region
 assert "sds::stopWwisePlayingId(" in static_stop_region
@@ -64,7 +64,7 @@ assert "observation.returnedPlayingId" in static_stop_region
 
 # Startup description reflects the current mixed catalog.
 assert "UI/digipick/crafting/comms speaker: ACTIVE cues=" in plugin
-assert "categories=ScannerUI+Digipick+Crafting+Comms gameObject=per-cue" in plugin
+assert "categories=ScannerUI+Digipick+Crafting+Radio gameObject=per-cue" in plugin
 
 # Temporary runtime-recon instrumentation must not ship.
 combined = plugin + audio_capture + weapon_backend

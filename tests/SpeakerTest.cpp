@@ -306,7 +306,7 @@ SpeakerShipSystems = false
                    false),
                "weapon PCM accepted with independent category volume");
         expect(recording->preparedCommands == 1 &&
-                   std::fabs(recording->lastPrepared.gain - 0.21F) < 0.0001F,
+                   std::fabs(recording->lastPrepared.gain * recording->lastPrepared.level.value() - 0.21F) < 0.0001F,
                "SpeakerWeaponsVolume scales weapon PCM without changing tuned source gain");
 
         sds::PreparedSpeakerPcm comms{};
@@ -318,7 +318,7 @@ SpeakerShipSystems = false
                    sds::CapturedSoundIdentity{0x9ABC, true},
                    false),
                "non-weapon PCM accepted with weapon category volume configured");
-        expect(std::fabs(recording->lastPrepared.gain - 0.35F) < 0.0001F,
+        expect(std::fabs(recording->lastPrepared.gain * recording->lastPrepared.level.value() - 0.35F) < 0.0001F,
                "SpeakerWeaponsVolume does not change non-weapon PCM");
     }
 
