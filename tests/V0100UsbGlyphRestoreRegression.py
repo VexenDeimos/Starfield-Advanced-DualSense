@@ -12,7 +12,8 @@ assert thunk.index('original(device,state)')<thunk.index('edgeMergeUsbNativeButt
 assert thunk.count('std::memcpy(state,&merged,sizeof(merged))')==1
 for k in ['result!=0 || !state','!input.fresh','!=1u','g_ngPlusTransitionActive','edgeUsbNativeIdentity(device,state)','currentPid!=GetCurrentProcessId()','!sds::edgePhase3RuntimeEnabled']:
     assert k in thunk,k
-for k in ['0x22FFE64u','0x373C800u','0x5FD9CD8u','0x158u','0x4Cu','delegate==object','nativeId==device','connected!=0']:
+assert 'kEdgeUsbManagerRva = 0x5FD9CD8u' in p
+for k in ['0x22FFE64u','0x373C800u','base+kEdgeUsbManagerRva','0x158u','0x4Cu','delegate==object','nativeId==device','connected!=0']:
     assert k in fn,k
 for k in ['context!=expectedContext','reader!=expectedReader','free_size()<16u','edgeUsbRelativeCall(site,island)','REL::WriteSafe(site,patch->data(),patch->size())','verify!=*patch']:
     assert k in install,k

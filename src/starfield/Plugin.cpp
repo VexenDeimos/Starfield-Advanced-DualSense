@@ -758,6 +758,7 @@ namespace
         }
     }
 
+    constexpr std::uintptr_t kEdgeUsbManagerRva = 0x5FD9CD8u;
     constexpr std::uintptr_t kNativeGamepadSelectorRva = 0x22FE670u;
     constexpr std::uint32_t kNativeDualSenseReselectionSettleMs = 250;
     constexpr std::uint32_t kNativeDualSenseDiscoveryRetryMs = 1000;
@@ -821,6 +822,64 @@ namespace
             return false;
         }
 
+        // The same version gate protects the native USB poll. On 1.16.244.0
+        // we already know the input manager slot. A generic or missing delegate
+        // during startup must yield to the next tick-based retry, never a scan.
+        const bool useSingleton =
+            sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire);
+        const auto started = std::chrono::steady_clock::now();
+        const auto tryArm = [&](std::uintptr_t managerAddress) noexcept {
+            std::uintptr_t managerVtable = 0;
+            if (!readGamepadProbePointer(managerAddress, managerVtable) ||
+                !isInputManagerVtable(managerVtable, known)) {
+                return false;
+            }
+
+            std::uintptr_t handlerAddress = 0;
+            std::uintptr_t handlerVtable = 0;
+            if (!readGamepadProbePointer(managerAddress + 0x78u, handlerAddress) ||
+                handlerAddress < 0x10000u ||
+                !readGamepadProbePointer(handlerAddress, handlerVtable) ||
+                handlerVtable != known.gamepadHandler) {
+                return false;
+            }
+
+            std::uintptr_t delegateAddress = 0;
+            std::uintptr_t delegateVtable = 0;
+            if (!readGamepadProbePointer(handlerAddress + 0xC0u, delegateAddress) ||
+                delegateAddress < 0x10000u ||
+                !readGamepadProbePointer(delegateAddress, delegateVtable) ||
+                delegateVtable != known.dualSense) {
+                return false;
+            }
+
+            g_edgeUsbGlyphManagerAddress = managerAddress;
+            g_nativeDualSenseReselectionHandlerAddress = handlerAddress;
+            g_nativeDualSenseReselectionStartedFromDualSense = true;
+
+            const auto lookupUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - started).count();
+            std::ostringstream line;
+            line << "Native DualSense reconnect:"
+                 << " armed=yes"
+                 << " source=BSInputDeviceManager+0x78"
+                 << " handler=0x" << std::hex << std::uppercase << handlerAddress
+                 << " initialDelegate=0x" << delegateAddress << std::dec
+                 << " policy=one-attempt-per-physical-reconnect"
+                 << " settleMs=250"
+                 << (useSingleton ? " lookup=validated-singleton" : " lookup=section-scan")
+                 << " lookupUs=" << lookupUs;
+            pluginLog(line.str());
+            return true;
+        };
+
+        if (useSingleton) {
+            std::uintptr_t managerAddress = 0;
+            return readGamepadProbePointer(module + kEdgeUsbManagerRva, managerAddress) &&
+                   managerAddress >= 0x10000u && tryArm(managerAddress);
+        }
+
+        // Other runtimes retain their original discovery path.
         const auto* dos =
             reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
         if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE) {
@@ -867,69 +926,9 @@ namespace
                          sizeof(std::uintptr_t) <= end;
                  managerAddress +=
                      sizeof(std::uintptr_t)) {
-                std::uintptr_t managerVtable = 0;
-                if (!readGamepadProbePointer(
-                        managerAddress,
-                        managerVtable) ||
-                    !isInputManagerVtable(
-                        managerVtable,
-                        known)) {
-                    continue;
+                if (tryArm(managerAddress)) {
+                    return true;
                 }
-
-                std::uintptr_t handlerAddress = 0;
-                if (!readGamepadProbePointer(
-                        managerAddress + 0x78u,
-                        handlerAddress) ||
-                    handlerAddress < 0x10000u) {
-                    continue;
-                }
-
-                std::uintptr_t handlerVtable = 0;
-                if (!readGamepadProbePointer(
-                        handlerAddress,
-                        handlerVtable) ||
-                    handlerVtable !=
-                        known.gamepadHandler) {
-                    continue;
-                }
-
-                std::uintptr_t delegateAddress = 0;
-                if (!readGamepadProbePointer(
-                        handlerAddress + 0xC0u,
-                        delegateAddress) ||
-                    delegateAddress < 0x10000u) {
-                    continue;
-                }
-
-                std::uintptr_t delegateVtable = 0;
-                if (!readGamepadProbePointer(
-                        delegateAddress,
-                        delegateVtable) ||
-                    delegateVtable != known.dualSense) {
-                    continue;
-                }
-
-                g_edgeUsbGlyphManagerAddress = managerAddress;
-                g_nativeDualSenseReselectionHandlerAddress =
-                    handlerAddress;
-                g_nativeDualSenseReselectionStartedFromDualSense =
-                    true;
-
-                std::ostringstream line;
-                line << "Native DualSense reconnect:"
-                     << " armed=yes"
-                     << " source=BSInputDeviceManager+0x78"
-                     << " handler=0x"
-                     << std::hex << std::uppercase
-                     << handlerAddress
-                     << " initialDelegate=0x"
-                     << delegateAddress
-                     << std::dec
-                     << " policy=one-attempt-per-physical-reconnect"
-                     << " settleMs=250";
-                pluginLog(line.str());
-                return true;
             }
         }
 
@@ -3991,7 +3990,7 @@ if (connected && g_controller->bluetoothTransport()) {
                     readGamepadProbePointer(delegate,vt) && vt==known.dualSense;
             };
             bool valid=validate();
-            if(!valid && base && readGamepadProbePointer(base+0x5FD9CD8u,manager)) valid=validate();
+            if(!valid && base && readGamepadProbePointer(base+kEdgeUsbManagerRva,manager)) valid=validate();
             std::ostringstream line;
             line << "EDGE PHASE4 B6 USB GLYPH: group=" << sample.group
                  << " phase=" << sample.phase << " cause=" << sds::EdgeUsbGlyphProbe::name(sample.cause)
@@ -4046,7 +4045,6 @@ if (connected && g_controller->bluetoothTransport()) {
     // No direct manager or active flag writes, no duplicate raw events.
     constexpr std::uintptr_t kEdgeUsbReadCallRva=0x22FFE64u;
     constexpr std::uintptr_t kEdgeUsbReadRva=0x373C800u;
-    constexpr std::uintptr_t kEdgeUsbManagerRva=0x5FD9CD8u;
     constexpr std::uintptr_t kEdgeUsbDualSenseVtableRva=0x4D5BD70u;
     constexpr std::uintptr_t kEdgeUsbHandlerVtableRva=0x4D5B988u;
     constexpr std::uintptr_t kEdgeUsbManagerVtableRva=0x4D59D70u;

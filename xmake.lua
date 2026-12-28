@@ -2618,6 +2618,15 @@ target("sds-v100-ship-overlap-tests", function()
     add_files("tests/V100ShipOverlapTest.cpp")
 end)
 
+-- USB writes retain their advertised length under Wine and native Windows.
+target("sds-v100-usb-write-completion-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/V100UsbWriteCompletionTest.cpp")
+end)
+
 -- Bluetooth horizontal stick actions in SecurityMenu.
 target("sds-v100-bluetooth-digipick-tests", function()
     set_kind("binary")

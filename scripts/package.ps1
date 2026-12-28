@@ -13,7 +13,7 @@ $dist = Join-Path $repoRoot 'dist'
 # candidate, even if the caller omits that switch. No xmake is run here.
 $releaseScript = Join-Path $repoRoot 'Build_SAD_v1.0.0_Release.ps1'
 & $releaseScript -ProjectRoot $repoRoot -VerifyOnly
-$pluginDir = Join-Path $dist 'SAD_v1.0.0_RC12\SFSE\Plugins'
+$pluginDir = Join-Path $dist 'SAD_v1.0.0_RC14\SFSE\Plugins'
 $dll = Join-Path $pluginDir 'StarfieldDualSense.dll'
 $toml = Join-Path $pluginDir 'StarfieldDualSense.toml'
 
@@ -50,6 +50,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed.' }
         if ($relativePaths.Count -lt 30) { throw 'Source file list unexpectedly small; refusing incomplete source ZIP.' }
         foreach ($requiredHeader in @(
+            'include/StarfieldDualSense/UsbWriteCompletion.h',
             'include/StarfieldDualSense/TouchpadBindings.h',
             'include/StarfieldDualSense/LandVehicleSpeakerAudio.h',
             'include/StarfieldDualSense/OnFootLandingGate.h',
@@ -77,7 +78,7 @@ try {
         }
     }
 
-    $saved = Get-Content -LiteralPath (Join-Path $dist 'SAD_v1.0.0_RC12\SHA256.json') -Raw | ConvertFrom-Json
+    $saved = Get-Content -LiteralPath (Join-Path $dist 'SAD_v1.0.0_RC14\SHA256.json') -Raw | ConvertFrom-Json
     if ((Get-FileHash -LiteralPath (Join-Path $plugins 'StarfieldDualSense.dll') -Algorithm SHA256).Hash -ne $saved.DllSHA256 -or
         (Get-FileHash -LiteralPath (Join-Path $plugins 'StarfieldDualSense.toml') -Algorithm SHA256).Hash -ne $saved.TomlSHA256) {
         throw 'The staged release differs from the tested files.'

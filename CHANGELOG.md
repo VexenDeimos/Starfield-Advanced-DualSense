@@ -32,6 +32,8 @@
 - Protected landing and takeoff effects from trigger input. Restored landing resistance when switching back to the controller during descent.
 - Corrected REV-8 landing feedback after extra boosts near the top of a jump or during descent. A renewed climb no longer produces a premature impact.
 - Improved USB startup and reconnect handling for the lightbar, vibration and adaptive triggers.
+- Replaced repeated game-thread memory scans with a direct input manager lookup when connecting a USB controller on Starfield 1.16.244.0.
+- Added a Wine/Proton compatibility fix for [#2](https://github.com/VexenDeimos/Starfield-Advanced-DualSense/issues/2). SAD now keeps the USB connection when a successful DualSense write reports the payload size without the report ID. Native Windows still requires the full byte count.
 
 ### Settings and upgrading
 

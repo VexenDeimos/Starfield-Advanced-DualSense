@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-# SAD v1.0.0 | RC12 | Compile once. All later runs verify the saved files.
+# SAD v1.0.0 | RC14 | Compile once. All later runs verify the saved files.
 [CmdletBinding()]
 param(
     [string]$ProjectRoot = $PSScriptRoot,
@@ -43,8 +43,10 @@ function Test-SadReleaseBinary {
         -not $text.Contains('SAD ship feedback: dual trigger recovery and USB/BT laser pulses active') -or
         -not $text.Contains('reboost=track-descent') -or
         -not $text.Contains('SAD Bluetooth digipick: SecurityMenu rotation=500/100ms selection=one-per-nudge') -or
+        -not $text.Contains('Native USB: Wine/Proton HID payload count accepted') -or
+        -not $text.Contains('lookup=validated-singleton') -or
         -not $text.Contains('KeepLogHistory')) {
-        throw 'A required v1.0.0 RC12 marker is missing (version, Bluetooth digipick, REV-8 landing, ship feedback, Horizon cannon, speaker volumes, split voice output, voice handoff, Edge, gyro or logging). Check the overlay location.'
+        throw 'A required v1.0.0 RC14 marker is missing (version, USB first connection, Wine/Proton USB, Bluetooth digipick, REV-8 landing, ship feedback, Horizon cannon, speaker volumes, split voice output, voice handoff, Edge, gyro or logging). Check the overlay location.'
     }
 }
 
@@ -54,7 +56,7 @@ function Test-SadReleaseDefaults {
     if (-not $text.StartsWith('# Starfield DualSense v1.0.0')) { throw "Unexpected TOML version in $Path" }
     $speed = [regex]::Matches($text, '(?m)^[ \t]*GyroMaximumSpeed[ \t]*=[^\r\n]*')
     if ($speed.Count -ne 1 -or $speed[0].Value -notmatch '=\s*1(\.0+)?\s*(#.*)?$') {
-        throw 'Expected GyroMaximumSpeed = 1.0 in the v1.0.0 RC12 default TOML.'
+        throw 'Expected GyroMaximumSpeed = 1.0 in the v1.0.0 RC14 default TOML.'
     }
     foreach ($key in @('DebugLogging','KeepLogHistory')) {
         $lines = [regex]::Matches($text, "(?m)^[ \t]*$key[ \t]*=[^\r\n]*")
@@ -73,15 +75,15 @@ Push-Location -LiteralPath $ProjectRoot
 try {
     $root = (Get-Location).Path
     $dist = Join-Path $root 'dist'
-    $frozen = Join-Path $dist 'SAD_v1.0.0_RC12'
+    $frozen = Join-Path $dist 'SAD_v1.0.0_RC14'
     $plugins = Join-Path $frozen 'SFSE\Plugins'
     $dll = Join-Path $plugins 'StarfieldDualSense.dll'
     $toml = Join-Path $plugins 'StarfieldDualSense.toml'
     $manifest = Join-Path $frozen 'SHA256.json'
     if (Test-Path -LiteralPath $frozen) {
-        Write-Host 'The v1.0.0 RC12 copy already exists. Verifying it without compiling.'
+        Write-Host 'The v1.0.0 RC14 copy already exists. Verifying it without compiling.'
     } elseif ($VerifyOnly) {
-        throw "No saved v1.0.0 RC12 build at $frozen"
+        throw "No saved v1.0.0 RC14 build at $frozen"
     } else {
         $sourceToml = Join-Path $root 'config\StarfieldDualSense.toml'
         Test-SadReleaseDefaults -Path $sourceToml
@@ -95,6 +97,7 @@ try {
         & $Xmake f -c -p windows -a x64 -m release -y
         if ($LASTEXITCODE -ne 0) { throw 'xmake release configuration failed.' }
         $targets = @(
+            'sds-v100-usb-write-completion-tests'
             'sds-v100-log-history-tests'
             'sds-v100-config-parsing-tests'
             'sds-v100-settings-service-tests'
@@ -132,7 +135,7 @@ try {
         Test-SadReleaseBinary -Path $built
         $record = [ordered]@{
             Version = '1.0.0'
-            Candidate = 'RC12'
+            Candidate = 'RC14'
             DllSHA256 = (Get-FileHash -LiteralPath $built -Algorithm SHA256).Hash
             TomlSHA256 = (Get-FileHash -LiteralPath $sourceToml -Algorithm SHA256).Hash
         }
@@ -154,7 +157,7 @@ try {
     Test-SadReleaseBinary -Path $dll
     Test-SadReleaseDefaults -Path $toml
     $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
-    if ($saved.Version -ne '1.0.0' -or $saved.Candidate -ne 'RC12' -or $hash -ne $saved.DllSHA256 -or
+    if ($saved.Version -ne '1.0.0' -or $saved.Candidate -ne 'RC14' -or $hash -ne $saved.DllSHA256 -or
         (Get-FileHash -LiteralPath $toml -Algorithm SHA256).Hash -ne $saved.TomlSHA256) {
         throw 'The saved DLL or release TOML has changed. Restore the original verified pair before continuing.'
     }
@@ -164,7 +167,7 @@ try {
         }
         Write-Host 'PASS  Installed DLL matches the saved release byte for byte.'
     }
-    Write-Host 'PASS  SAD v1.0.0 RC12  |  Windows x64 Release  |  File/Product 1.0.0.0'
+    Write-Host 'PASS  SAD v1.0.0 RC14  |  Windows x64 Release  |  File/Product 1.0.0.0'
     Write-Host "DLL     $dll"
     Write-Host "SHA256  $hash"
     Write-Host "TOML    $toml"

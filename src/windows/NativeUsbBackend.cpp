@@ -6,6 +6,7 @@
 #include <StarfieldDualSense/DualSenseReports.h>
 #include <StarfieldDualSense/HidWriteTrace.h>
 #include <StarfieldDualSense/UsbInitialOwnershipRefresh.h>
+#include <StarfieldDualSense/UsbWriteCompletion.h>
 #include <StarfieldDualSense/Touchpad.h>
 #include <StarfieldDualSense/EdgeButtonProbe.h>
 
@@ -65,6 +66,8 @@ struct sds::NativeUsbBackend::Impl
     bool lightbarInitialized{ false };
     std::uint16_t outputReportLength{ 0 };
     std::uint64_t txSequence{ 0 };
+    bool wineHid{ false };
+    bool wineCountLogged{ false };
     // Retained across markDisconnected(): distinguish first USB attach from reattach.
     bool hadFullUsbConnection{ false };
     UsbInitialOwnershipRefresh initialOwnershipRefresh{};
@@ -117,6 +120,8 @@ struct sds::NativeUsbBackend::Impl
         lightbarInitialized = false;
         outputReportLength = 0;
         txSequence = 0;
+        wineHid = false;
+        wineCountLogged = false;
         hidOwnershipRefreshFirstPending = false;
         hidOwnershipRefreshSecondPending = false;
         initialOwnershipRefresh.cancel();
@@ -193,11 +198,15 @@ struct sds::NativeUsbBackend::Impl
             &bytesWritten,
             &writeOverlapped);
 
-        if (!ok && GetLastError() == ERROR_IO_PENDING) {
+        // Capture the actual error before cancellation or CloseHandle can replace it.
+        DWORD writeError = ok ? ERROR_SUCCESS : GetLastError();
+        if (!ok && writeError == ERROR_IO_PENDING) {
             const DWORD wait = WaitForSingleObject(event, 100);
             if (wait == WAIT_OBJECT_0) {
                 ok = GetOverlappedResult(handle, &writeOverlapped, &bytesWritten, FALSE);
+                writeError = ok ? ERROR_SUCCESS : GetLastError();
             } else {
+                writeError = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
                 cancelIoAndWait(handle, writeOverlapped);
                 ok = FALSE;
             }
@@ -205,11 +214,18 @@ struct sds::NativeUsbBackend::Impl
 
         CloseHandle(event);
 
-        if (!ok || bytesWritten != sendLength) {
+        const UsbWriteCompletion completion{
+            device.type, report[0], outputReportLength, sendLength,
+            bytesWritten, ok != FALSE, wineHid
+        };
+        if (!completion.accepted()) {
             writeLog(
                 std::string("Native USB TX #") + std::to_string(sequence) +
                 " result=FAIL bytesWritten=" + std::to_string(bytesWritten) +
-                " lastError=" + std::to_string(GetLastError()));
+                " lastError=" + std::to_string(writeError) +
+                " ioSuccess=" + (ok ? "yes" : "no") +
+                " wine=" + (wineHid ? "yes" : "no") +
+                " requested=" + std::to_string(sendLength));
             if (disconnectOnFailure) {
                 writeLog("Native USB: HID write failed; controller will be rediscovered");
                 markDisconnected();
@@ -217,6 +233,12 @@ struct sds::NativeUsbBackend::Impl
                 writeLog("Native USB: speaker-routing HID write failed; controller remains available for existing HID features");
             }
             return false;
+        }
+        if (bytesWritten != sendLength && !wineCountLogged) {
+            wineCountLogged = true;
+            writeLog(std::string("Native USB: Wine/Proton HID payload count accepted") +
+                " requested=" + std::to_string(sendLength) +
+                " bytesWritten=" + std::to_string(bytesWritten));
         }
         writeLog(
             std::string("Native USB TX #") + std::to_string(sequence) +
@@ -520,6 +542,9 @@ bool sds::NativeUsbBackend::connect()
         _impl->writeLog(std::string("Native USB: connected ") + modelName(_impl->device.type));
         if (!_impl->presenceOnly) {
             HidWriteTrace::start(_impl->handle, _impl->log);
+            // Probe once per full USB connection, before any speaker or LED write.
+            const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+            _impl->wineHid = ntdll && GetProcAddress(ntdll, "wine_get_version") != nullptr;
             // Starfield can open its native output handle long after SAD's
             // first enumeration, e.g. while loading the first save. Retry
             // until an exact native writer is filtered, or the window ends.

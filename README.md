@@ -275,6 +275,7 @@ Most controls save when you change them. Sliders save when you finish dragging. 
 | --- | --- |
 | Missing PlayStation prompts or controller input | Disable Steam Input for Starfield and close controller wrappers. Check the active mod profile, SFSE version and Address Library. For Bluetooth, wait for SAD to initialize. |
 | Feedback stops after using the keyboard or switching windows | Bring Starfield to the foreground and move a stick. Check the three automatic feedback switches if you use mixed input. |
+| USB repeatedly reconnects under Proton | SAD automatically handles the one-byte difference some Wine versions report for successful USB writes. If the problem continues, include your Proton version and the log in [issue #2](https://github.com/VexenDeimos/Starfield-Advanced-DualSense/issues/2). |
 | Edge buttons do nothing | Confirm Starfield 1.16.244.0, Full mode, Enable Edge Button Mapping and saved assignments. See [upgrading](#upgrading-from-v090) if you kept an older TOML. |
 | A mapped power does nothing | Equip any power first, verify the assigned one is learned, and check your available energy. Release the button and try again in gameplay. |
 | No motion while aiming | Enable gyro, return to gameplay, release L2 and pull it again. Check the activation mode and whether Gyro Toggle paused it. |
@@ -293,7 +294,7 @@ For developers, use Windows x64, Git, Visual Studio with the MSVC C++23 tools, P
 .\scripts\build.ps1
 ```
 
-The bootstrap scripts prepare CommonLibSF and the pinned Vorbis decoder inputs. The regular build helper supports `-Install` for development. The v1.0.0 release helper, `Build_SAD_v1.0.0_Release.ps1`, runs 24 test targets and saves a Windows x64 Release DLL, stock TOML and checksum manifest. Its `-VerifyOnly` option checks a saved candidate without building. Add `-InstalledDll` with a path to compare a deployed copy.
+The bootstrap scripts prepare CommonLibSF and the pinned Vorbis decoder inputs. The regular build helper supports `-Install` for development. The v1.0.0 release helper, `Build_SAD_v1.0.0_Release.ps1`, runs 25 test targets and saves a Windows x64 Release DLL, stock TOML and checksum manifest. Its `-VerifyOnly` option checks a saved candidate without building. Add `-InstalledDll` with a path to compare a deployed copy.
 
 The project keeps implementation in `src/`, headers in `include/`, configuration in `config/`, build helpers in `scripts/` and regression coverage in `tests/`. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
