@@ -210,6 +210,7 @@ float sds::ControllerSpeakerManager::landVehicleVolume() const noexcept
 bool sds::ControllerSpeakerManager::handle(GameEvent event) noexcept
 {
     std::scoped_lock lock(_stateMutex);
+    const auto muteEpoch = speakerInputActivity().speakerMuteEpoch();
     if (!_started || !_backend || !_live.controllerSpeaker || speakerInputActivity().suppressed() || !_backend->active()) {
         return false;
     }
@@ -236,6 +237,7 @@ bool sds::ControllerSpeakerManager::handle(GameEvent event) noexcept
         return true;
     }
     command->level = levelFor(command->category);
+    command->level.inputMuteEpoch = muteEpoch;
     return _backend->enqueue(*command);
 }
 
@@ -246,11 +248,13 @@ bool sds::ControllerSpeakerManager::submitCaptured(
     bool replaceExisting) noexcept
 {
     std::scoped_lock lock(_stateMutex);
+    const auto muteEpoch = speakerInputActivity().speakerMuteEpoch();
     if (!_started || !_backend || speakerInputActivity().suppressed() || !speakerCategoryEnabled(_live, category) || !_backend->active()) {
         return false;
     }
     pcm.category = category;
     pcm.level = levelFor(category, identity.customWeapon);
+    pcm.level.inputMuteEpoch = muteEpoch;
     return replaceExisting ?
         _backend->replacePreparedPcm(std::move(pcm)) :
         _backend->enqueuePreparedPcm(pcm);
@@ -279,11 +283,13 @@ bool sds::ControllerSpeakerManager::setPersistentCaptured(
     SpeakerCategory category, bool customWeapon) noexcept
 {
     std::scoped_lock lock(_stateMutex);
+    const auto muteEpoch = speakerInputActivity().speakerMuteEpoch();
     if (!_started || !_backend || speakerInputActivity().suppressed() || !speakerCategoryEnabled(_live, category) || !_backend->active()) {
         return false;
     }
     voice.category = category;
     voice.level = levelFor(category, customWeapon);
+    voice.level.inputMuteEpoch = muteEpoch;
     return _backend->setPersistentPreparedPcm(std::move(voice));
 }
 

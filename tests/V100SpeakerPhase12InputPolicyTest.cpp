@@ -154,17 +154,31 @@ void managerTests() {
     check(!manager.active() && !manager.setPersistentCaptured({},SpeakerCategory::Weapons) &&
           manager.outputMode()==SpeakerOutputMode::Both && probes==raw->probes,"PC gate rejects before backend probe and keeps original voices");
     manager.applyLiveSettings(effectiveSpeakerInputSettings(setting,true));
-    check(!raw->running && raw->stops==1,"game-facing policy stops current speaker worker");
+    check(raw->running && raw->stops==0 && !manager.active(),"PC mutes without stopping speaker worker");
     check(setting.controllerSpeaker && !setting.speakerMenuSounds,"transient mute preserves configured master and category");
+    for(float value:{0.637F,0.240F,1.0F}) {
+        check(freshUsbR2(true,10,"PrimaryAttack",false,value,0.0F,34049,false),"live USB first pull is eligible");
+    }
+    check(!freshUsbR2(true,10,"PrimaryAttack",false,1,0.014F,34049,false) &&
+          !freshUsbR2(true,10,"PrimaryAttack",false,0,0,34049,false) &&
+          !freshUsbR2(false,10,"PrimaryAttack",false,1,0,34049,false) &&
+          !freshUsbR2(true,10,"PrimaryAttack",true,1,0,34049,false) &&
+          !freshUsbR2(true,10,"PrimaryAttack",false,1,0,0,false) &&
+          !freshUsbR2(true,10,"PrimaryAttack",false,1,0,34049,true) &&
+          !freshUsbR2(true,9,"SecondaryAttack",false,1,0,34049,false) &&
+          !freshUsbR2(true,10,"Accept",false,1,0,34049,false),
+          "held, released, mouse, disabled, synthetic, BT replay and menu events are ignored");
     a.dualSense(true,true);
+    check(manager.submitCaptured({},SpeakerCategory::Weapons,{}) && raw->submitted==1,
+        "first attack is admitted before the game-thread settings tick");
     manager.applyLiveSettings(effectiveSpeakerInputSettings(setting,false));
-    check(raw->running && raw->starts==2 && !manager.categoryEnabled(SpeakerCategory::Menu) &&
+    check(raw->running && raw->starts==1 && !manager.categoryEnabled(SpeakerCategory::Menu) &&
         manager.outputMode()==SpeakerOutputMode::ControllerOnly,"controller restores configured categories and voice mode");
     setting.controllerSpeaker=false;
     manager.applyLiveSettings(effectiveSpeakerInputSettings(setting,false));
     a.pc(true,true,true); manager.applyLiveSettings(effectiveSpeakerInputSettings(setting,true));
     a.dualSense(true,true); manager.applyLiveSettings(effectiveSpeakerInputSettings(setting,false));
-    check(!raw->running && raw->starts==2,"explicit master OFF cannot be overridden by input");
+    check(!raw->running && raw->starts==1,"explicit master OFF cannot be overridden by input");
     setting.controllerSpeaker=true; setting.speakerAutoMuteKeyboardMouse=false;
     a.setAutomatic(false); a.pc(true,true,true);
     manager.applyLiveSettings(effectiveSpeakerInputSettings(setting,true));
@@ -172,7 +186,7 @@ void managerTests() {
         manager.categoryEnabled(SpeakerCategory::Comms),"opt-out restores enabled speaker even under PC input");
     a.setAutomatic(true); setting.speakerAutoMuteKeyboardMouse=true;
     manager.applyLiveSettings(effectiveSpeakerInputSettings(setting,true));
-    check(!raw->running && manager.outputMode()==SpeakerOutputMode::Both,"live opt-in while PC active stops playback");
+    check(raw->running && !manager.active() && manager.outputMode()==SpeakerOutputMode::Both,"live opt-in while PC active stops playback");
     a.dualSense(true,true);
     manager.stop();
 }

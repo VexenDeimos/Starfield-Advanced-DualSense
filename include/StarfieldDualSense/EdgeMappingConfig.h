@@ -42,6 +42,9 @@ inline std::optional<EdgeTarget> edgeParseTarget(std::string_view s) noexcept {
     } else if(kind=="Gyro") {
         for(auto a:kEdgeGyroActions)
             if(name==edgeNativeActionName(a)) return EdgeTarget{EdgeTargetKind::NativeAction,static_cast<std::uint32_t>(a)};
+    } else if(kind=="Mod") {
+        if(const auto code=edgeCompanionActions().resolve(name))
+            return EdgeTarget{EdgeTargetKind::NativeAction,code};
     } else if(kind=="Native") {
         for(auto a:kEdgeNativeActions)
             if(name==edgeNativeActionName(a)) return EdgeTarget{EdgeTargetKind::NativeAction,static_cast<std::uint32_t>(a)};
@@ -80,6 +83,10 @@ inline std::string edgeTargetName(EdgeTarget target) {
     if(target.kind==EdgeTargetKind::Controller && edgeControllerIndex(target.code))
         return std::string("Controller.")+edgeControllerName(target.code);
     if(target.kind==EdgeTargetKind::NativeAction) {
+        if(EdgeCompanionActions::isCode(target.code)) {
+            const auto row=edgeCompanionActions().row(target.code);
+            return row.id ? std::string("Mod.")+row.id : std::string{};
+        }
         for(auto a:kEdgeGyroActions) if(static_cast<std::uint32_t>(a)==target.code)
             return std::string("Gyro.")+edgeNativeActionName(a);
         for(auto a:kEdgeNativeActions) if(static_cast<std::uint32_t>(a)==target.code)
@@ -137,6 +144,10 @@ inline EdgeMappingConfig parseEdgeMappingConfig(std::string_view text) noexcept 
             seen|=bit;
         }
     }
+    const auto duplicates=edgeDuplicateCompanions(out.bindings);
+    out.invalidMask|=duplicates;
+    for(std::size_t i=0;i<out.bindings.size();++i)
+        if(duplicates&(1u<<i)) out.bindings[i]={};
     return out;
 }
 // Startup snapshot for diagnostics only; active bindings live in the mailbox.

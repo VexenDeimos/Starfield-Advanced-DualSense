@@ -5,7 +5,15 @@ plugin=read("src/starfield/Plugin.cpp")
 audio=read("src/windows/DualSenseAudioTransport.cpp")
 controller=read("src/windows/ControllerManager.cpp")
 policy=read("include/StarfieldDualSense/SpeakerInputActivity.h")
+game=read("src/starfield/GameStateAdapter.cpp")
 checks={
+    "verified fresh attack runs ahead of diagnostics and native dispatch":
+        game.index("freshUsbR2(") < game.index("EDGE PHASE3 COMBAT RECON:") and
+        "activeUsbFeedbackDevice(static_cast<std::uint32_t>(button->deviceID))" in game and
+        "return device == gyroUsbDeviceId();" in plugin,
+    "worker applies trigger policy before handling the first confirmed shot":
+        controller.index("refreshFeedback(stateChanged);") < controller.index("while (auto event = _events.tryPop())") and
+        controller.index("GameEventType::WeaponFired) refreshFeedback(stateChanged);") < controller.index("effects.handle(*event)"),
     "startup and live settings publish the same independent preferences":
         plugin.count("config.hapticsAutoMuteKeyboardMouse, config.triggersAutoDisableKeyboardMouse") == 2,
     "physical source remains tracked independently of speaker opt-out":

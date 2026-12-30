@@ -1,3 +1,18 @@
+## 1.0.1
+
+### First shot after mouse input
+
+- Kept the controller speaker ready during automatic mute. A manual master-off still shuts it down.
+- Recognized a fresh R2 press from the active USB DualSense before processing the first shot. Refreshed trigger settings before handling confirmed weapon fire on USB and Bluetooth.
+- Prevented queued mouse shots and older controller audio from playing back when you return to the controller.
+
+### Optional companion mods
+
+- Added a registration API for compatible mods to offer actions in the DualSense Edge tab. Saved actions survive a missing companion, and duplicate assignments are blocked.
+- Added support for both single presses and held actions, including PlayStation prompt restoration in menus.
+- Added optional Mute indicator control and independent temporary L2 and R2 suppression. Requests expire automatically if a companion stops responding.
+- Added support for the separate Spacetime and SHiFT compatibility plugins. Neither is required by SAD. Existing TOML files remain compatible.
+
 ## 1.0.0 - 2026-12-27
 
 ### DualSense Edge and Starborn powers

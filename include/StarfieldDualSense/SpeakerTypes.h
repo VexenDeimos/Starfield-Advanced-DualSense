@@ -85,6 +85,8 @@ namespace sds
     struct SpeakerLevel
     {
         std::shared_ptr<const std::atomic<float>> control{};
+        // Set by the manager at admission, never stored in the media cache.
+        std::uint64_t inputMuteEpoch{};
         [[nodiscard]] float value() const noexcept
         {
             return control ? control->load(std::memory_order_relaxed) : 1.0F;

@@ -150,6 +150,16 @@ private:
             }
             return;
         }
+        if(event && event->target.kind==EdgeTargetKind::NativeAction &&
+           EdgeCompanionActions::isCode(event->target.code)) {
+            const auto row=edgeCompanionActions().row(event->target.code);
+            const int count=std::snprintf(buf,sizeof(buf),"Edge companion %s %s %s %s %s",
+                path,reason,event->down?"DOWN":"UP",row.id?row.id:"unknown",row.mod?"registered":"unavailable");
+            if(count>0 && static_cast<std::size_t>(count)<sizeof(buf)) {
+                try { log(std::string_view(buf,static_cast<std::size_t>(count))); } catch (...) {}
+            }
+            return;
+        }
         int n=event?std::snprintf(buf,sizeof(buf),
             "EDGE PHASE3: transport=%s reason=%s edge=%s action=%s mode=%s",
             path,reason,event->down?"DOWN":"UP",

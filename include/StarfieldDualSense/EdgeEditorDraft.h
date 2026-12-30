@@ -2,11 +2,13 @@
 #include <StarfieldDualSense/EdgeMappingConfig.h>
 
 namespace sds {
-inline constexpr int edgeTargetCategory(EdgeTarget t) noexcept {
+inline int edgeTargetCategory(EdgeTarget t) noexcept {
+    if(t.kind==EdgeTargetKind::NativeAction && EdgeCompanionActions::isCode(t.code))
+        return edgeCompanionActions().row(t.code).category;
     if(t.kind==EdgeTargetKind::NativeAction && edgeGyroAction(static_cast<EdgeNativeAction>(t.code))) return 6;
     return t.kind==EdgeTargetKind::NativeAction && edgeSpecificPowerForm(static_cast<EdgeNativeAction>(t.code))?5:static_cast<int>(t.kind)+1;
 }
-inline constexpr bool edgeSemanticCategory(int category) noexcept {return category==4 || category==5 || category==6;}
+inline constexpr bool edgeSemanticCategory(int category) noexcept {return category>=4;}
 // The editor owns draft state separately from the saved/active mapping.
 struct EdgeButtonDraft {
     std::array<std::optional<EdgeTarget>,3> targets{};
@@ -31,7 +33,7 @@ struct EdgeButtonDraft {
             const auto t=*targets[i];
             if(categories[i]!=edgeTargetCategory(t)) return "Target category does not match its assignment.";
             for(std::size_t j=0;j<i;++j) if(targets[j]==targets[i]) return "Duplicate targets are not allowed.";
-            if(t.kind==EdgeTargetKind::NativeAction && ++native>1) return "Only one Native Starfield action, Power or Gyro action is allowed per button.";
+            if(t.kind==EdgeTargetKind::NativeAction && ++native>1) return "Only one Native Starfield, Power, Gyro or mod action is allowed per button.";
             if(t.kind==EdgeTargetKind::Controller) {
                 const auto index=edgeControllerIndex(t.code);
                 if(index && edgeControllerDpad(*index) && ++directions>1) return "Only one D-pad direction is allowed per button.";
@@ -61,7 +63,13 @@ struct EdgeEditorDraft {
     }
     bool dirty(std::size_t i) const {return buttons[i]!=EdgeButtonDraft::fromBinding(saved.bindings[i]);}
     bool dirty() const {if(enabled!=saved.enabled) return true;for(std::size_t i=0;i<buttons.size();++i) if(dirty(i)) return true;return false;}
+    unsigned duplicateCompanions() const noexcept {
+        EdgeBindings b{};
+        for(std::size_t i=0;i<buttons.size();++i) b[i]=buttons[i].binding();
+        return edgeDuplicateCompanions(b);
+    }
     std::optional<EdgeMappingConfig> candidate() const {
+        if(duplicateCompanions()) return std::nullopt;
         EdgeMappingConfig out{};out.enabled=enabled;
         for(std::size_t i=0;i<buttons.size();++i) {if(buttons[i].error()) return std::nullopt;out.bindings[i]=buttons[i].binding();}
         return out;

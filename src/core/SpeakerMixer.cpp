@@ -143,12 +143,17 @@ void sds::SpeakerMixer::render(std::span<StereoSpeakerFrame> output) noexcept
 {
     std::fill(output.begin(), output.end(), StereoSpeakerFrame{});
 
-    const bool muted = speakerInputActivity().suppressed();
-    if (muted) {
-        // Radio also contains static. Keep only the submitted segment,
-        // even in the interval before the game thread clears other categories.
-        std::erase_if(_voices, [](const Voice& v) { return !v.exclusiveVoice; });
-    }
+    const auto& activity = speakerInputActivity();
+    const auto epoch = activity.speakerMuteEpoch();
+    const bool muted = activity.suppressed();
+    // A quick mouse -> R2 switch can span less than a render block. Discard
+    // only samples from before the mute, including queued USB samples and
+    // sustained loops. A committed voice has no audible game copy.
+    const auto silence = [muted, epoch](const SpeakerLevel& level) {
+        return muted || (level.control && level.inputMuteEpoch != epoch);
+    };
+    std::erase_if(_voices, [&](const Voice& v) { return !v.exclusiveVoice && silence(v.level); });
+    if (_persistent && silence(_persistent->level)) _persistent.reset();
     // Read each control once per render block. Volume edits must not
     // restart speech or change the position of a sustained weapon loop.
     for (auto& voice : _voices) {

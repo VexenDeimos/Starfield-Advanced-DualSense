@@ -4,6 +4,7 @@
 #include <StarfieldDualSense/SpeakerMixer.h>
 #include <StarfieldDualSense/VoiceHandoff.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <iostream>
@@ -132,7 +133,10 @@ struct Fixture {
 
     bool stopped() const
     {
-        return !handoff.finishing() && !current->running && current->mixer.empty() &&
+        // Automatic mute keeps the existing endpoint ready. Explicit master
+        // off is still a hard shutdown. Never start a second device here.
+        return !handoff.finishing() && current->running == settings.controllerSpeaker &&
+               current->starts == 1 && current->renderMatches(frames, 32) && current->mixer.empty() &&
                !other->running && other->mixer.empty() && other->starts == 0;
     }
 };
@@ -213,6 +217,33 @@ void run(ConnectionType connection)
 {
     std::cout << (connection == ConnectionType::Usb ? "USB" : "Bluetooth") << '\n';
     completeSegment(connection);
+    {
+        Fixture f(connection);
+        auto& input = speakerInputActivity();
+        const auto shot = [&] { return f.manager->submitCaptured(sound(), SpeakerCategory::Weapons, {}); };
+        auto singleShot = [&] {
+            std::vector<StereoSpeakerFrame> out(10);
+            f.current->mixer.render(out);
+            return std::all_of(out.begin(), out.end(), [](const auto& sample) {
+                return sample.left == 0.125F && sample.right == 0.125F;
+            });
+        };
+        f.tick(true, 10ms);
+        check(!shot() && f.current->running && f.current->starts == 1,"mouse shot muted with output ready");
+        input.dualSense(true, true);
+        check(shot() && singleShot() && f.current->starts == 1, "first R2 clip before next tick starts exactly once");
+        PersistentPreparedSpeakerPcm loop;
+        loop.owner=1; loop.pcm=std::make_shared<PreparedSpeakerPcm>(sound());
+        check(f.manager->setPersistentCaptured(loop, SpeakerCategory::Weapons), "queue a persistent loop");
+        input.pc(true, true, true);
+        input.dualSense(true, true);
+        check(shot() && singleShot() && !f.current->mixer.persistentOwner(), "sub-buffer switch drops only old audio and loops");
+        f.tick(true, 15ms);
+        f.settings.speakerWeapons=false;
+        f.tick(true, 20ms);
+        input.dualSense(true,true);
+        check(!shot(),"manual weapon mute survives first R2");
+    }
     rapidSwitches(connection);
     {
         Fixture f(connection);

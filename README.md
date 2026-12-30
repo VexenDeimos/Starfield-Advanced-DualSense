@@ -1,6 +1,6 @@
 # Starfield Advanced DualSense (SAD)
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.1-blue)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](#requirements)
 [![Controller](https://img.shields.io/badge/controller-DualSense-003087)](#requirements)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-00599C)](xmake.lua)
@@ -8,9 +8,11 @@
 
 Starfield Advanced DualSense is an SFSE plugin for **Starfield on Windows**. It connects directly to a DualSense or DualSense Edge over USB or Bluetooth. Feel the trigger resistance change when you switch weapons, hear a passing pilot through the controller speaker, and use the controller's motion sensors to line up a shot.
 
-**New in v1.0.0** · [Gyro aiming and vehicle controls](#gyro) · [Four programmable Edge buttons](#dualsense-edge) · [24 Starborn powers](#starborn-powers) · [Independent speaker levels](#controller-speaker) · [Automatic input switching](#switching-between-controller-and-keyboard)
+**New in v1.0.1** · [Optional mod actions on DualSense Edge](#companion-mods) · [First-shot feedback after mouse input](#switching-between-controller-and-keyboard)
 
-[Installation](#installation) · [Upgrading](#upgrading-from-v090) · [Touchpad](#touchpad-controls) · [Custom weapons](#custom-weapons) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
+**Features** · [Gyro aiming and vehicle controls](#gyro) · [Four programmable Edge buttons](#dualsense-edge) · [24 Starborn power shortcuts on Edge](#starborn-powers) · [Independent speaker levels](#controller-speaker) · [Automatic input switching](#switching-between-controller-and-keyboard)
+
+[Installation](#installation) · [Upgrading](#upgrading-from-v100) · [Touchpad](#touchpad-controls) · [Custom weapons](#custom-weapons) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
 
 ## Requirements
 
@@ -18,7 +20,7 @@ Starfield Advanced DualSense is an SFSE plugin for **Starfield on Windows**. It 
 - [Starfield Script Extender (SFSE)](https://www.nexusmods.com/starfield/mods/106) and [Address Library for SFSE Plugins](https://www.nexusmods.com/starfield/mods/3256) compatible with your game.
 - Optional [SFSE Menu Framework](https://www.nexusmods.com/starfield/mods/18201) for in-game settings. You can also configure SAD entirely in [StarfieldDualSense.toml](config/StarfieldDualSense.toml).
 
-**Game version** · This release was tested on the Steam version of Starfield **1.16.244.0**. The v1.0.0 plugin enables Edge mappings and gyro controls only on that runtime. Standard DualSense controllers support gyro. The four extra buttons require a DualSense Edge.
+**Game version** · This release was tested on the Steam version of Starfield **1.16.244.0**. SAD enables Edge mappings and gyro controls only on that runtime. Standard DualSense controllers support gyro. The four extra buttons require a DualSense Edge.
 
 ## Installation
 
@@ -36,9 +38,13 @@ Starfield\Data\SFSE\Plugins\StarfieldDualSense.toml
 
 For in-game controls, open **SFSE Menu Framework → Starfield Advanced DualSense → Settings**. The separate [SFSE Menu Framework compatibility patch](https://github.com/VexenDeimos/SFSE-Menu-Framework-DualSense-Compatibility) supports native DualSense navigation and the default double-press **Options** shortcut. Keep the original framework installed, enable its controller input, and set `PlayStationIcons=1` in `SFSEMenuFramework.ini` for PlayStation prompts.
 
+## Upgrading from v1.0.0
+
+Keep your existing TOML. SAD v1.0.1 needs no new settings for companion mods or first-shot feedback. Install each compatible patch separately, alongside its original mod. Back up your configuration before saving new Edge assignments if you plan to switch back to v1.0.0.
+
 ## Upgrading from v0.9.0
 
-Back up the **active** `StarfieldDualSense.toml` before updating. With MO2, check which mod supplies the file. Keep your existing TOML to preserve personal settings and `[[CustomWeapons]]` entries, or start with the v1.0.0 file and copy your custom entries to the end.
+Back up the **active** `StarfieldDualSense.toml` before updating. With MO2, check which mod supplies the file. Keep your existing TOML to preserve personal settings and `[[CustomWeapons]]` entries, or start with the included file and copy your custom entries to the end.
 
 - **Edge users** · If your old file has no Edge keys, the extra buttons start unassigned. To use the four included shortcuts, choose **Edge → Restore SAD Defaults → Confirm Restore SAD Defaults**. This replaces all four Edge assignments and leaves other settings alone. Without the framework, copy the five Edge lines shown [below](#dualsense-edge).
 - **Gyro** · Aiming with physical L2 is enabled by default. Turn off **Gyro → Enable Gyro** if you prefer stick-only aiming. Ship and land vehicle motion controls start off.
@@ -98,7 +104,18 @@ EdgeRightBack = "Controller.Square"
 
 Each button accepts up to three distinct simultaneous targets. Combine controller, keyboard and mouse inputs with up to **one** action from **Native Starfield**, **Powers** or **Gyro**. For example, `Controller.L1+Controller.R1` presses both shoulders together. Use only one D-pad direction per binding. Alt and Windows keys are reserved. Choose **None** to leave a button unassigned.
 
+### Companion mods
+
+On a **DualSense Edge**, open **Edge**, choose a rear or Fn button and select the installed companion’s category. Pick an action and use **Apply and Save All**. Assign each companion action only once. SAD preserves saved assignments when a companion is missing. They stay inactive until the companion returns.
+
+- **Spacetime compatibility v1.0.1** uses Mute by default. With that default, the light follows Bullet Time. Assigning Toggle Bullet Time to an Edge button replaces the shortcut and keeps the light off. Remove the assignment to restore Mute.
+- **SHiFT compatibility v1.1.0** adds five choices for Combat Reimagined. Start aiming in third person for shoulder-to-scope switching. On Combat Reimagined 1.1.4, inspection, Arsenal and Quick Tuner can also temporarily release trigger resistance on both standard DualSense and Edge controllers.
+
+Developers can register [companion actions and indicators](docs/CompanionAPI.md) and request [temporary trigger suppression](docs/TriggerSuppressionAPI.md) independently.
+
 ### Starborn powers
+
+The individual power shortcuts are available only in the **Edge** tab on **DualSense Edge** controllers.
 
 > **Equip a Starborn power in Starfield's Powers menu first.** The assigned power must also be learned. You can keep a different power equipped.
 
@@ -142,6 +159,8 @@ Use the exact capitalization shown. For example, set `EdgeRightBack = "Power.Gra
 If you open a menu, switch windows or reconnect, release held controls and press again when you return to gameplay.
 
 ## Switching between controller and keyboard
+
+With automatic switching enabled, you can go straight from the mouse to R2. SAD keeps the speaker ready while muted so the first confirmed shot can play its sound and recoil without a separate stick movement. Manual speaker, haptic and trigger settings still take priority.
 
 Three independent settings start **on**. A physical keyboard key or mouse action temporarily silences the enabled feedback or releases trigger resistance. A controller button or deliberate stick movement restores it when Starfield has focus. A keyboard shortcut assigned to an Edge button counts as controller input.
 
@@ -294,7 +313,7 @@ For developers, use Windows x64, Git, Visual Studio with the MSVC C++23 tools, P
 .\scripts\build.ps1
 ```
 
-The bootstrap scripts prepare CommonLibSF and the pinned Vorbis decoder inputs. The regular build helper supports `-Install` for development. The v1.0.0 release helper, `Build_SAD_v1.0.0_Release.ps1`, runs 25 test targets and saves a Windows x64 Release DLL, stock TOML and checksum manifest. Its `-VerifyOnly` option checks a saved candidate without building. Add `-InstalledDll` with a path to compare a deployed copy.
+The bootstrap scripts prepare CommonLibSF and the pinned Vorbis decoder inputs. The regular build helper supports `-Install` for development. The v1.0.1 release helper, `Build_SAD_v1.0.1_Release.ps1`, runs 30 test targets and saves a Windows x64 Release DLL, stock TOML and checksum manifest. Its `-VerifyOnly` option checks a saved candidate without building. Add `-InstalledDll` with a path to compare a deployed copy.
 
 The project keeps implementation in `src/`, headers in `include/`, configuration in `config/`, build helpers in `scripts/` and regression coverage in `tests/`. See [CHANGELOG.md](CHANGELOG.md) for release history.
 

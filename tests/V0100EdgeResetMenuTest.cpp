@@ -348,6 +348,37 @@ int main(int argc,char** argv){
     frame("Keep Log History");
     check(!g_settings->restartRequired() && !loadConfig(read()).keepLogHistory,"history can return to overwrite");
     activeTab="About";frame();
-    check(shown("Starfield Advanced DualSense (SAD) v1.0.0"),"About shows the release version");
+    check(shown("Starfield Advanced DualSense (SAD) v1.0.1"),"About shows the release version");
+    activeTab="Edge";
+    auto missing=last;
+    missing.bindings[3]=*edgeParseBinding("\"Mod.Sample.ToggleFocus\"");
+    check(g_settings->saveEdgeMappings(missing),"missing provider ID survives a save before plugin load");
+    choose("Edit button","Right Back");frame();
+    check(comboCurrent.at("Target 1 category")=="Unavailable mod" &&
+          comboCurrent.at("Target 1")=="Mod.Sample.ToggleFocus (unavailable)" &&
+          !g_edgeDraft->dirty(),"missing provider does not erase assignment");
+    auto& mods=edgeCompanionActions();
+    check(mods.registerAction("Sample.ToggleFocus","Sample","Toggle Focus"),"companion registers late");
+    frame();
+    check(comboCurrent.at("Target 1 category")=="Sample" &&
+          comboCurrent.at("Target 1")=="Toggle Focus" && !g_edgeDraft->dirty(),"saved selection resolves when provider arrives");
+    check(mods.registerAction("Sample.Adjust","Sample","Adjust") &&
+          mods.registerAction("Example.Focus","Example","Focus"),"another action and provider");
+    frame();
+    check(comboItems.at("Target 1 category")==Labels{"None","Controller","Example","Gyro","Keyboard","Mouse","Native Starfield","Powers","Sample"} &&
+          comboItems.at("Target 1")==Labels{"Select target...","Adjust","Toggle Focus"} &&
+          comboCurrent.at("Target 1")=="Toggle Focus","distinct sorted providers, action groups and stable ID");
+    const auto beforeDuplicate=read();const auto beforeCount=applied;
+    choose("Edit button","Left Fn");choose("Target 1 category","Sample");choose("Target 1","Toggle Focus");
+    frame("Apply and Save All");
+    check(shown("ERROR: Assign each mod action to only one Edge button. Check [Left Fn] [Right Back]") &&
+        colored("Assign each mod action")==colorAvailable && applied==beforeCount && read()==beforeDuplicate,
+        "duplicate action blocks both commit and apply, with the two affected buttons shown");
+    choose("Edit button","Right Back");frame("Unassign Selected Button");frame("Apply and Save All");
+    check(applied==beforeCount+1 && edgeBindingText(last.bindings[0])=="Mod.Sample.ToggleFocus" &&
+        !last.bindings[3].count && parseEdgeMappingConfig(read())==last,"reassignment saves and applies without a duplicate");
+    frame("Reload from TOML");choose("Edit button","Left Fn");frame();
+    check(comboCurrent.at("Target 1")=="Toggle Focus" && !g_edgeDraft->dirty(),"companion survives reload");
+    std::cout<<"PASS: companion Edge menu registration, missing provider, late load, duplicate prevention and apply/reload\n";
     std::filesystem::remove_all(dir);std::cout<<"PASS: full settings callback, tab order, warning/error colors or fallback, isolated confirmation, cancel, failed-save retry, default/clear/default and exact TOML/callback values\n";
 }

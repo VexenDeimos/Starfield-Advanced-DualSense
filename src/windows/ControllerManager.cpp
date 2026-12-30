@@ -1,4 +1,6 @@
 #include <StarfieldDualSense/ControllerManager.h>
+#include <StarfieldDualSense/CompanionLed.h>
+#include "TriggerSuppression.h"
 #include <StarfieldDualSense/SpeakerInputActivity.h>
 #include <StarfieldDualSense/ShipDualTriggerRouter.h>
 
@@ -13,6 +15,30 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+
+namespace
+{
+    constinit sds::trigger_api::Registry triggerRequests{};
+}
+
+#if defined(_WIN32)
+#define SAD_TRIGGER_EXPORT extern "C" __declspec(dllexport)
+#else
+#define SAD_TRIGGER_EXPORT extern "C"
+#endif
+
+SAD_TRIGGER_EXPORT std::uint32_t SAD_AcquireTriggerClientV1() noexcept
+{
+    return triggerRequests.acquire();
+}
+
+SAD_TRIGGER_EXPORT std::uint32_t SAD_SetTriggerSuppressionV1(
+    std::uint32_t token, std::uint32_t mask, std::uint32_t ttlMs) noexcept
+{
+    return triggerRequests.set(token, mask, ttlMs,
+        sds::trigger_api::ticks(std::chrono::steady_clock::now())) ? 1u : 0u;
+}
+#undef SAD_TRIGGER_EXPORT
 
 namespace
 {
@@ -122,7 +148,8 @@ namespace
                lhs.leftTrigger == rhs.leftTrigger &&
                lhs.rightTrigger == rhs.rightTrigger &&
                lhs.playerLeds == rhs.playerLeds &&
-               lhs.disableLeds == rhs.disableLeds;
+               lhs.disableLeds == rhs.disableLeds &&
+               lhs.muteLed == rhs.muteLed;
     }
 
     std::string controllerName(sds::ControllerType type)
@@ -425,6 +452,8 @@ void sds::ControllerManager::stop() noexcept
 
 bool sds::ControllerManager::enqueue(GameEvent event)
 {
+    if (event.type == GameEventType::WeaponFired)
+        event.suppressFireTrigger = speakerInputActivity().triggersSuppressed();
     return _events.push(std::move(event));
 }
 
@@ -533,6 +562,10 @@ void sds::ControllerManager::run() noexcept
         (void)effects.applyLiveSettings(live);
         TouchGestureTracker gestureTracker{};
         OutputState lastApplied{};
+        CompanionLedInput muteLedInput{};
+        std::uint32_t appliedTriggerMask = 0;
+        bool triggerFailureReported = false;
+        log("SAD trigger API V1 available");
         std::chrono::steady_clock::time_point connectedSince{};
         bool haveAppliedOutput = false;
         std::uint64_t appliedSpeakerRoutingGeneration = 0;
@@ -668,9 +701,24 @@ void sds::ControllerManager::run() noexcept
             }
         };
 
+        // Apply the current source before a confirmed shot reaches the effects
+        // engine. Applying it afterwards would restore only baseline resistance.
+        auto refreshFeedback = [&](bool& stateChanged) {
+            const auto previouslyEnabled = live.adaptiveTriggers;
+            live = snapshotLiveSettings();
+            live.adaptiveTriggers = live.adaptiveTriggers && !speakerInputActivity().triggersSuppressed();
+            if (previouslyEnabled && !live.adaptiveTriggers) {
+                lastR2Bucket = 0;
+                lastR2Pressed = false;
+            }
+            if (effects.applyLiveSettings(live)) stateChanged = true;
+        };
+
         while (!_stopRequested.load()) {
             bool stateChanged = false;
+            refreshFeedback(stateChanged);
             while (auto event = _events.tryPop()) {
+                if (event->type == GameEventType::WeaponFired) refreshFeedback(stateChanged);
                 if (event->type == GameEventType::MenuOpened ||
                     event->type == GameEventType::MenuClosed) {
 
@@ -735,6 +783,7 @@ void sds::ControllerManager::run() noexcept
                             TouchGestureTracker{};
 
                         _connected = true;
+                        muteLedInput = {};
 
                         if (bluetoothTransport) {
                             lastBluetoothMeaningfulInput = now;
@@ -795,17 +844,6 @@ void sds::ControllerManager::run() noexcept
                 _connected = true;
                 applySpeakerRouting();
                 const auto caps = backend->capabilities();
-                const auto previousLive = live;
-                live = snapshotLiveSettings();
-                live.adaptiveTriggers = live.adaptiveTriggers && !speakerInputActivity().triggersSuppressed();
-                if (previousLive.adaptiveTriggers && !live.adaptiveTriggers) {
-                    lastR2Bucket = 0;
-                    lastR2Pressed = false;
-                }
-                if (effects.applyLiveSettings(live)) {
-                    stateChanged = true;
-                }
-
                 // One native input stream feeds touch data and analog trigger
                 // axes. Bluetooth also uses input polling to observe the
                 // controller startup timestamp before taking lightbar ownership.
@@ -819,6 +857,11 @@ void sds::ControllerManager::run() noexcept
                         std::memory_order_acquire);
                 auto consumeInput = [&](const TouchState& sample, auto sampleNow) {
                     const auto* input = &sample;
+                    // pollTouch may have just published the first physical R2
+                    // sample. Use it now, including a fast press and release.
+                    if (!live.adaptiveTriggers && !speakerInputActivity().triggersSuppressed() &&
+                        (input->r2 || input->r2Button)) refreshFeedback(stateChanged);
+                    muteLedInput.observe(input->mute, sampleNow);
                     batteryKnown = input->batteryKnown;
                     batteryPercent = input->batteryPercent;
                     batteryStatus = input->batteryStatus;
@@ -975,6 +1018,13 @@ void sds::ControllerManager::run() noexcept
                 // consumes input first so trigger updates can use the same pass.
                 auto currentOutput = effects.state().output;
                 if (caps.bluetoothTransport) effects.applyShipLaserPulse(currentOutput, now, connectedSince);
+                // Include the external mask in the Bluetooth stability comparison
+                // so a held request does not postpone input on every worker pass.
+                // A reconnect or speaker setup may have taken longer than a
+                // client's remaining lifetime since the start of this pass.
+                const auto requestedMask = triggerRequests.active(
+                    trigger_api::ticks(std::chrono::steady_clock::now()));
+                trigger_api::suppress(currentOutput, requestedMask);
                 const bool btInputBeforeOutput = caps.bluetoothTransport &&
                     haveAppliedOutput && !mainMenuActive && live.adaptiveTriggers &&
                     currentOutput.leftTrigger == lastApplied.leftTrigger &&
@@ -985,6 +1035,9 @@ void sds::ControllerManager::run() noexcept
 
                 auto desired = effects.state().output;
                 effects.applyShipLaserPulse(desired, now, connectedSince);
+                const auto ledRequest = companionLedLease.request(now);
+                desired.muteLed = nextMuteLed(lastApplied.muteLed, ledRequest);
+                if (muteLedInput.reassert(ledRequest, now)) stateChanged = true;
                 if (!live.lightbar) {
                     desired.lightbar = {};
                 }
@@ -994,6 +1047,13 @@ void sds::ControllerManager::run() noexcept
                     desired.leftTrigger = {};
                     desired.rightTrigger = {};
                 }
+
+                // Apply only to this outgoing frame. Native settings and effects
+                // continue to evolve, including when a different weapon is drawn.
+                trigger_api::suppress(desired, requestedMask);
+                const bool maskTransition = requestedMask != appliedTriggerMask ||
+                    (requestedMask != 0 && !haveAppliedOutput);
+                if (maskTransition) stateChanged = true;
 
                 // Main menu activity indicator. This intentionally
                 // overrides the gameplay health color only while the
@@ -1044,6 +1104,20 @@ void sds::ControllerManager::run() noexcept
                     }
 
                     if (outputOk && backend->connected()) {
+                        triggerFailureReported = false;
+                        if (maskTransition) {
+                            appliedTriggerMask = requestedMask;
+                            if (!applyTriggers) {
+                                log("SAD trigger API V1 backend lacks adaptive trigger support");
+                            } else {
+                                log(std::string("SAD trigger API V1 ") +
+                                    (caps.bluetoothTransport ? "BT" : "USB") +
+                                    " mask=" + std::to_string(requestedMask) +
+                                    " L2=" + (desired.leftTrigger.mode == TriggerEffectMode::Off ? "Off" : "effect") +
+                                    " R2=" + (desired.rightTrigger.mode == TriggerEffectMode::Off ? "Off" : "effect") +
+                                    " backend accepted");
+                            }
+                        }
                         lastApplied = desired;
                         haveAppliedOutput = true;
 
@@ -1053,6 +1127,10 @@ void sds::ControllerManager::run() noexcept
                                 kTransportOutputReassertInterval;
                         }
                     } else {
+                        if (maskTransition && !triggerFailureReported) {
+                            log("SAD trigger API V1 backend write failed, retry pending");
+                            triggerFailureReported = true;
+                        }
                         _connected = backend->connected();
                         haveAppliedOutput = false;
                     }

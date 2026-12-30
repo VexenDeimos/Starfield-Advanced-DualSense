@@ -8,10 +8,10 @@ xmake = read("xmake.lua")
 plugin = read("src/starfield/Plugin.cpp")
 menu = read("src/starfield/SettingsMenu.cpp")
 defaults = read("config/StarfieldDualSense.toml")
-assert re.findall(r'^\s*set_version\("(.+?)"\)', xmake, re.M) == ["1.0.0", "1.0.0"]
+assert re.findall(r'^\s*set_version\("(.+?)"\)', xmake, re.M) == ["1.0.1", "1.0.1"]
 assert '"mode.release"' in xmake and 'set_values("commonlib.plugin.install", false)' in xmake
-assert 'kVersion = "1.0.0"' in plugin and '(SAD) v1.0.0' in menu
-assert defaults.startswith('# Starfield DualSense v1.0.0\n')
+assert 'kVersion = "1.0.1"' in plugin and '(SAD) v1.0.1' in menu
+assert defaults.startswith('# Starfield DualSense v1.0.1\n')
 assert 'DebugLogging = false\nKeepLogHistory = false\n' in defaults
 assert len(re.findall(r'^\s*KeepLogHistory\s*=', defaults, re.M)) == 1
 assert 'else if (key == "KeepLogHistory") value = c.keepLogHistory;' in menu

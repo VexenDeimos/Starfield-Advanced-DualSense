@@ -1,3 +1,4 @@
+#include <StarfieldDualSense/CompanionLed.h>
 #include <StarfieldDualSense/NativeUsbBackend.h>
 
 #include "OverlappedIo.h"
@@ -578,7 +579,7 @@ void sds::NativeUsbBackend::disconnect() noexcept
 
     if (_impl->handle != INVALID_HANDLE_VALUE && !_impl->presenceOnly) {
         // Full mode best effort: release trigger resistance and LEDs before closing.
-        _impl->output = {};
+        resetControllerOutput(_impl->output);
         _impl->writeCurrentOutput();
     }
     _impl->markDisconnected();
@@ -869,6 +870,6 @@ void sds::NativeUsbBackend::resetOutputs() noexcept
     if (!connected() || (_impl && _impl->presenceOnly)) {
         return;
     }
-    _impl->output = {};
+    resetControllerOutput(_impl->output);
     _impl->writeCurrentOutput();
 }

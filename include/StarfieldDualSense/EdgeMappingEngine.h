@@ -1,6 +1,7 @@
 #pragma once
 
 #include <StarfieldDualSense/EdgeButtonProbe.h>
+#include <StarfieldDualSense/EdgeCompanionActions.h>
 #include <array>
 #include <cstdint>
 #include <chrono>
@@ -21,6 +22,25 @@ struct EdgeBinding {
     friend constexpr bool operator==(const EdgeBinding&, const EdgeBinding&) = default;
 };
 using EdgeBindings = std::array<EdgeBinding, 4>;
+// Unlike ordinary controller and keyboard targets, companion actions are
+// exclusive to one Edge button. Return all conflicting buttons, regardless
+// of TOML order, including when a provider has not loaded yet.
+constexpr unsigned edgeDuplicateCompanions(const EdgeBindings& bindings) noexcept {
+    unsigned invalid=0;
+    for(std::size_t i=0;i<bindings.size();++i) {
+        const auto& lhs=bindings[i];
+        for(std::size_t j=0;j<lhs.count && j<lhs.targets.size();++j) {
+            const auto t=lhs.targets[j];
+            if(t.kind!=EdgeTargetKind::NativeAction || !EdgeCompanionActions::isCode(t.code)) continue;
+            for(std::size_t k=i+1;k<bindings.size();++k) {
+                const auto& rhs=bindings[k];
+                for(std::size_t q=0;q<rhs.count && q<rhs.targets.size();++q)
+                    if(t==rhs.targets[q]) invalid|=(1u<<i)|(1u<<k);
+            }
+        }
+    }
+    return invalid;
+}
 struct EdgeTransition {
     EdgeTarget target{};
     bool down{};
@@ -45,7 +65,7 @@ public:
                     if (b.targets[i] == b.targets[j]) return false;
             }
         }
-        return true;
+        return !edgeDuplicateCompanions(bindings);
     }
     bool configure(const EdgeBindings& bindings, EdgeTransitionBatch& out) noexcept {
         out = {};

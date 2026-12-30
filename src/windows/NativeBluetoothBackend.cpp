@@ -1,3 +1,4 @@
+#include <StarfieldDualSense/CompanionLed.h>
 #include <StarfieldDualSense/NativeBluetoothBackend.h>
 
 #include "OverlappedIo.h"
@@ -859,7 +860,7 @@ void sds::NativeBluetoothBackend::disconnect() noexcept
 
     if (_impl->handle != INVALID_HANDLE_VALUE &&
         !_impl->presenceOnly) {
-        _impl->output = {};
+        resetControllerOutput(_impl->output);
         _impl->rumbleLeft = 0;
         _impl->rumbleRight = 0;
         (void)_impl->writeCurrentOutput(true, true);
@@ -1163,7 +1164,7 @@ void sds::NativeBluetoothBackend::resetOutputs() noexcept
         return;
     }
 
-    _impl->output = {};
+    resetControllerOutput(_impl->output);
     _impl->rumbleLeft = 0;
     _impl->rumbleRight = 0;
     (void)_impl->writeCurrentOutput(true, true);

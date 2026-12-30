@@ -220,6 +220,8 @@ namespace sds
         std::chrono::steady_clock::time_point when{ std::chrono::steady_clock::now() };
         // Preserve raw equip identity for L2-only TOML aliases; R2 keeps text.
         std::array<char, 96> l2Identity{};
+        // A mouse shot must not gain trigger recoil if a pad wakes before dequeue.
+        bool suppressFireTrigger{false};
     };
 
     struct DeviceIdentity
@@ -237,6 +239,13 @@ namespace sds
         }
     };
 
+    enum class MuteLed : std::uint8_t
+    {
+        Unmanaged = 0,
+        Off = 1,
+        On = 2
+    };
+
     struct OutputState
     {
         Color lightbar{};
@@ -244,6 +253,7 @@ namespace sds
         TriggerEffect rightTrigger{};
         std::uint8_t playerLeds{ 0 };
         bool disableLeds{ false };
+        MuteLed muteLed{ MuteLed::Unmanaged };
     };
 
     struct EffectState

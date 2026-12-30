@@ -86,8 +86,13 @@ namespace sds
     [[nodiscard]] inline constexpr ControllerSpeakerLiveSettings effectiveSpeakerInputSettings(
         ControllerSpeakerLiveSettings configured, bool keyboardMouse) noexcept
     {
-        if (configured.speakerAutoMuteKeyboardMouse && keyboardMouse)
-            configured.controllerSpeaker = false;
+        // Leave the configured backend, hardware route and effect categories
+        // ready. The physical input gate silences them synchronously. Closing
+        // the voice routes also cancels late uncommitted voice playback.
+        if (configured.speakerAutoMuteKeyboardMouse && keyboardMouse) {
+            configured.speakerComms = false;
+            configured.radioOutput = VoiceOutputChoice::NormalSpeakers;
+        }
         return configured;
     }
 

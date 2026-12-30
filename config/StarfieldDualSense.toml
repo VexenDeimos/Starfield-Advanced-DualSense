@@ -1,4 +1,4 @@
-# Starfield DualSense v1.0.0
+# Starfield DualSense v1.0.1
 
 # Gyro aiming. Choose "Aim" (L2), "Always" or "WeaponDrawn".
 GyroEnabled = true
@@ -379,3 +379,6 @@ BluetoothIdleTimeoutMinutes = 15
 # SpeakerAudioProfile = "Maelstrom"
 # HandlingSpeakerAudioProfile = "Maelstrom"
 # ReloadHapticsProfile = "Maelstrom"
+
+# For more information on configuring custom weapons, see the following article:
+# https://www.nexusmods.com/starfield/articles/1142

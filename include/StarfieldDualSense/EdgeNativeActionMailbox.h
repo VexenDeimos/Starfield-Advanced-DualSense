@@ -1,5 +1,7 @@
 #pragma once
 #include <StarfieldDualSense/EdgeMappingEngine.h>
+#include <StarfieldDualSense/EdgeCompanionActions.h>
+#include <StarfieldDualSense/EdgeCompanionPad.h>
 #include <StarfieldDualSense/EdgePowerCatalog.h>
 #include <StarfieldDualSense/GyroAimMailbox.h>
 #include <StarfieldDualSense/EdgeCombatDispatch.h>
@@ -120,6 +122,8 @@ public:
         const bool fresh=state.reportTime && now>=*state.reportTime &&
             now-*state.reportTime<EdgeMappingSession::staleAfter;
         auto sample=state.controller;
+        if(fresh && !_mixedGate.blocked && !edgePhysicalDpad(state.controllerPhysical) && !edgeMappedDpad(sample))
+            state.pad.merge(sample,now);
         // Independent ownership: releasing UsePower must not release an
         // explicitly mapped shoulder held by another Edge button.
         if(fresh && !_mixedGate.blocked && state.powerEligible && state.powerHeld) {
@@ -240,6 +244,61 @@ public:
         std::scoped_lock lock(_mutex);
         return {_bindings,_mixedGate,_pendingMappingId};
     }
+    // Applied bindings only. A pending draft never disables the companion's
+    // ordinary shortcut until the two-owner handoff completes.
+    bool companionMapped(std::uint32_t code) {
+        if(!EdgeCompanionActions::isCode(code)) return false;
+        std::scoped_lock lock(_mutex);
+        for(const auto& binding:_bindings) {
+            for(std::size_t i=0;i<binding.count && i<binding.targets.size();++i)
+                if(binding.targets[i]==EdgeTarget{EdgeTargetKind::NativeAction,code}) return true;
+        }
+        return false;
+    }
+    // Only the game thread evaluates menus. The optional polling client
+    // publishes its own verified transport, independent of plugin load order.
+    void setPadContext(ConnectionType transport,bool eligible) {
+        std::scoped_lock lock(_mutex);
+        for(std::size_t i=0;i<_states.size();++i)
+            _states[i].pad.context(eligible && !_mixedGate.blocked && edgePhase3TransportBit(transport)==(1u<<i));
+    }
+    std::uint32_t pollPad(std::uint32_t provider,unsigned active,std::optional<Clock::time_point> at=std::nullopt) {
+        if(provider>=EdgeCompanionActions::capacity) return 0;
+        std::scoped_lock lock(_mutex);
+        const auto now=at.value_or(Clock::now());
+        std::uint32_t result=0;
+        for(std::size_t i=0;i<_states.size();++i) {
+            auto& state=_states[i];
+            if(_mixedGate.blocked || active!=(1u<<i)) {
+                state.pad.stop(provider);
+                continue;
+            }
+            const bool fresh=state.reportTime && now>=*state.reportTime &&
+                now-*state.reportTime<EdgeMappingSession::staleAfter;
+            result=state.pad.poll(provider,now,fresh);
+        }
+        return result;
+    }
+    // A press is a one-frame request, never persistent button state. Consume on
+    // rejection too, so a menu transition cannot resurrect a previously held key.
+    bool takeCompanion(std::uint32_t code,unsigned active,std::optional<Clock::time_point> at=std::nullopt) {
+        if(!EdgeCompanionActions::isCode(code)) return false;
+        std::scoped_lock lock(_mutex);
+        const auto now=at.value_or(Clock::now());
+        bool accepted=false;
+        for(std::size_t i=0;i<_states.size();++i) {
+            auto& state=_states[i];
+            for(auto& press:state.companions) {
+                if(press.code!=code) continue;
+                if(!_mixedGate.blocked && active==(1u<<i) &&
+                   now>=press.when && now-press.when<std::chrono::milliseconds(150) &&
+                   state.reportTime && now>=*state.reportTime &&
+                   now-*state.reportTime<EdgeMappingSession::staleAfter) accepted=true;
+                press={};
+            }
+        }
+        return accepted;
+    }
     // Startup precedes all consumers. Live changes are a two-owner barrier:
     // cancel immediately; commit only after game and PC owners are neutral.
     void initializeBindings(const EdgeBindings& b) {
@@ -286,6 +345,7 @@ public:
         for(std::size_t i=0;i<_states.size();++i) {rememberOrdinaryCancellationLocked(_states[i],i);cancelSpecificTicketLocked(i);}
         for(auto& state:_states) {
             state.pc={}; state.controller={}; state.combat={}; state.activity.reset(); state.nativePresentation.reset();
+            state.companions={}; state.pad={};
             state.powerEligible=false;state.powerPresentationEligible=false;state.powerHeld=false;state.powerSerial=0;
             state.specificAction.reset();state.specificSerial=0;state.specificConsumed=false;
         }
@@ -317,7 +377,11 @@ private:
         state.controllerPhysical=edgePhysicalConflicts(input);
         state.controllerDpadConflict=input.dpad<8 && !edgeDpadDown(input.dpad);
         if(!state.reportTime || now<*state.reportTime ||
-           now-*state.reportTime>=EdgeMappingSession::staleAfter) cancelSpecificTicketLocked(index(transport));
+           now-*state.reportTime>=EdgeMappingSession::staleAfter) {
+            cancelSpecificTicketLocked(index(transport));
+            state.pad.context(false);
+        }
+        if(input.dpad<8) state.pad.conflict();
         state.reportTime=now;
         // MappingEngine emits releases before presses in a single HID report.
         // Do not let that ordering hand the shared chord to another power
@@ -363,11 +427,38 @@ private:
         if (event.target.kind==EdgeTargetKind::Controller) {
             const auto i=edgeControllerIndex(event.target.code);
             if (!i) return false;
+            if(event.down && edgeControllerDpad(*i)) state.pad.conflict();
             state.controller.held[*i]=event.down;
             if(event.down) {state.activity=now;state.controller.serial[*i]=++_serial;}
             return true;
         }
         if (event.target.kind!=EdgeTargetKind::NativeAction) return false;
+        if(EdgeCompanionActions::isCode(event.target.code)) {
+            const auto action=edgeCompanionActions().row(event.target.code);
+            if(_mixedGate.blocked || !action.mod) return false;
+            if(action.padMask) {
+                const bool accepted=state.pad.transition(action,event.down,now,event.down?++_serial:0u,
+                    edgePhysicalDpad(state.controllerPhysical) || edgeMappedDpad(state.controller).has_value());
+                // A safe menu can acknowledge a fresh press even though the
+                // gameplay gate refused the hold. Leave the provider state
+                // alone and use the existing USB and Bluetooth glyph paths.
+                const bool present=event.down && (accepted || state.powerPresentationEligible);
+                if(present) state.activity=now;
+                return present;
+            }
+            if(!event.down) return false;
+            // A bound action can occupy at most one lane. Multiple presses
+            // before a single game poll coalesce into a single request.
+            CompanionPress* freeSlot=nullptr;
+            for(auto& press:state.companions) {
+                if(press.code==event.target.code) { freeSlot=&press; break; }
+                if(!press.code) freeSlot=&press;
+            }
+            if(!freeSlot) return false;
+            *freeSlot={event.target.code,now};
+            state.activity=now;
+            return true;
+        }
         const auto action=static_cast<EdgeNativeAction>(event.target.code);
         if(edgeGyroAction(action)) {
             if(_mixedGate.blocked) return false;
@@ -483,7 +574,11 @@ public:
         return request;
     }
 private:
+    struct CompanionPress { std::uint32_t code{}; Clock::time_point when{}; };
     struct State {
+        // At most one semantic action per physical Edge button.
+        std::array<CompanionPress,4> companions{};
+        EdgeCompanionPad pad{};
         EdgeCombatSample combat{};
         EdgePcSample pc{};
         EdgeControllerSample controller{};
@@ -563,6 +658,7 @@ private:
         for(std::size_t i=0;i<_states.size();++i) {rememberOrdinaryCancellationLocked(_states[i],i);cancelSpecificTicketLocked(i);}
         for(auto& state:_states) {
             state.pc={}; state.controller={}; state.combat={}; state.activity.reset(); state.nativePresentation.reset();
+            state.companions={}; state.pad={};
             state.powerEligible=false;state.powerPresentationEligible=false;state.powerHeld=false;state.powerSerial=0;
             state.specificAction.reset();state.specificSerial=0;state.specificConsumed=false;
         }

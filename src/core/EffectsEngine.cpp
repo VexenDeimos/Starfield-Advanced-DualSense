@@ -1016,6 +1016,8 @@ sds::EffectState sds::EffectsEngine::handle(const GameEvent& event) noexcept
     case GameEventType::WeaponFired:
         // A real shot also proves a reload is no longer preventing fire.
         if (eventIdentity(event) == "WeaponFire") _l2ReloadDeadline = {};
+        // Stop markers still own sustained-fire cleanup across input changes.
+        if (event.suppressFireTrigger && eventIdentity(event) != "weaponFireEnd") break;
         // This event reaches the engine only from a confirmed Starfield
         // animation marker. R2 input alone never fabricates recoil.
         if (onFootWeaponTriggersEnabled() && _weaponEquipped) {

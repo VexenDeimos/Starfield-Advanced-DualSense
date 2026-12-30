@@ -1,3 +1,4 @@
+#include <StarfieldDualSense/CompanionLed.h>
 #include <StarfieldDualSense/BluetoothScopedR2.h>
 #include <StarfieldDualSense/BluetoothDigipick.h>
 #include <StarfieldDualSense/EdgePcPresentationFrame.h>
@@ -110,9 +111,12 @@
 #include "../windows/EdgePcOutputWorker.h"
 #include <intrin.h>
 
+extern "C" __declspec(dllexport) const char* SAD_CompanionGameplayBlockV1() noexcept;
+
 namespace
 {
-    constexpr std::string_view kVersion = "1.0.0";
+    constexpr std::string_view kVersion = "1.0.1";
+    std::atomic_bool g_companionPadRegistered{false};
     constexpr std::uint32_t kShipWeaponCaptureProbeLimit = 256;
     constexpr std::uint32_t kShipEmReconLogLimit = 512;
     constexpr std::uint32_t kLandVehicleRareWwiseLogLimit = 1024;
@@ -368,8 +372,8 @@ namespace
 
             if (changed) {
                 const bool commsEnabled = sds::speakerCategoryEnabled(speakerLive, sds::SpeakerCategory::Comms);
-                // Hardware stays up for the in-flight segment only. New native
-                // posts must pass through as soon as physical PC input wins.
+                // Automatic mute gates the mixer, not the device. Only a
+                // deliberate master-off closes the speaker hardware route.
                 const bool controllerVoice = !autoMuted && sds::effectiveSpeakerOutputMode(speakerLive) ==
                     sds::SpeakerOutputMode::ControllerOnly;
                 const bool voicePolicyChanged = !g_appliedSpeakerLive ||
@@ -5906,6 +5910,12 @@ if (connected && g_controller->bluetoothTransport()) {
                 (transport==sds::ConnectionType::Bluetooth ||
                  g_edgeUsbNativeMergeInstalled.load(std::memory_order_acquire));
             sds::edgeNativeActionMailbox().setPowerContext(transport,eligible,powerPresentationEligible);
+            if(g_companionPadRegistered.load(std::memory_order_acquire)) {
+                // Only game-thread code may inspect UI. Never consult an SFSE
+                // menu from the controller reader or a foreign polling worker.
+                sds::edgeNativeActionMailbox().setPadContext(transport,
+                    eligible && powerPresentationEligible && !SAD_CompanionGameplayBlockV1());
+            }
             const auto remap=sds::edgeNativeActionMailbox().mappingSnapshot();
             const auto edgeNow = std::chrono::steady_clock::now();
             const bool edgeConnected = connected &&
@@ -6484,22 +6494,7 @@ if (connected && g_controller->bluetoothTransport()) {
             if(config.edgeMappings.invalidMask & (1u<<i))
                 REX::INFO("EDGE PHASE8 B2: invalid or duplicate assignment key={} disabled",sds::kEdgeBindingKeys[i]);
             const auto& binding=sds::edgeStartupBindings[i];
-            std::string names;
-            for(std::size_t j=0;j<binding.count;++j) {
-                const auto target=binding.targets[j];
-                if(j) names += "+";
-                if(const auto index=sds::edgePcIndex(target)) {
-                    names += target.kind==sds::EdgeTargetKind::Keyboard ? "Keyboard." : "Mouse.";
-                    names += sds::kEdgePcNames[*index];
-                } else if(target.kind==sds::EdgeTargetKind::Controller) {
-                    names += "Controller.";
-                    names += sds::edgeControllerName(target.code);
-                } else {
-                    names += sds::edgeSpecificPowerForm(static_cast<sds::EdgeNativeAction>(target.code))?"Power.":"Native.";
-                    names += sds::edgeNativeActionName(static_cast<sds::EdgeNativeAction>(target.code));
-                }
-            }
-            REX::INFO("EDGE PHASE8 B2: {}={}",sds::kEdgeBindingKeys[i],names.empty()?"None":names);
+            REX::INFO("EDGE PHASE8 B2: {}={}",sds::kEdgeBindingKeys[i],sds::edgeBindingText(binding));
         }
         if(config.edgeMappings.invalidMask & 16u)
             pluginLog("EDGE PHASE8 B2: invalid or duplicate EdgeMappingsEnabled; all mappings disabled");
@@ -8345,6 +8340,23 @@ if (connected && g_controller->bluetoothTransport()) {
     }
 }
 
+bool sds::activeUsbFeedbackDevice(std::uint32_t device) noexcept
+{
+    if (!device || !edgePhase3RuntimeEnabled.load(std::memory_order_acquire) ||
+        g_ngPlusTransitionActive.load(std::memory_order_acquire)) return false;
+    DWORD pid = 0;
+    if (const auto window = ::GetForegroundWindow()) ::GetWindowThreadProcessId(window, &pid);
+    if (pid != ::GetCurrentProcessId() || (::GetAsyncKeyState(VK_MENU) & 0x8000)) return false;
+    // Edge's synthetic held combat lane has its own physical HID proof.
+    // Do not use its injected PrimaryAttack to override a more recent mouse input.
+    try {
+        if (edgeNativeActionMailbox().combat(ConnectionType::Usb).held[1]) return false;
+        return device == gyroUsbDeviceId();
+    } catch (...) {
+        return false;
+    }
+}
+
 // Optional in-process companion interface. The argument is the transport of
 // the consumer's verified physical HID report (USB=1, Bluetooth=2).
 // No virtual XInput device is created; no input is dispatched here.
@@ -8390,7 +8402,8 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
 {
     const auto settings = readStartupSettings();
     SFSE::Init(sfse, { .logName = "StarfieldDualSense", .logRotate = settings.config.logBackupCount() });
-    REX::INFO("SAD v1.0.0 | KeepLogHistory={} | log backups={}",
+    REX::INFO("SAD v1.0.1 | first R2 feedback | Companion and trigger suppression APIs V1");
+    REX::INFO("SAD v1.0.1 | KeepLogHistory={} | log backups={}",
         settings.config.keepLogHistory, settings.config.logBackupCount());
     const auto edgeRuntime = sfse->RuntimeVersion();
     const bool edgeSupported = edgeRuntime == REL::Version{1, 16, 244, 0};
@@ -8428,4 +8441,118 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
     }
 
     return true;
+}
+
+// Optional companion actions. Resolve these exports after SFSE has loaded the
+// plugins. IDs and labels are copied, and no foreign code runs on a HID thread.
+extern "C" __declspec(dllexport) std::uint32_t SAD_RegisterEdgeActionV1(
+    const char* id, const char* modName, const char* actionName) noexcept
+{
+    try {
+        return sds::edgeCompanionActions().registerAction(id, modName, actionName) ? 1u : 0u;
+    } catch (...) { return 0; }
+}
+
+// Optional hold protocol. A registered provider polls its own mask on a
+// verified pad sample. No callbacks, UI lookups or OS input injection here.
+extern "C" __declspec(dllexport) std::uint32_t SAD_RegisterEdgePadActionV1(
+    const char* id, const char* modName, const char* actionName, std::uint32_t mask) noexcept
+{
+    try {
+        if (!mask || !sds::edgeCompanionActions().registerAction(id, modName, actionName, mask)) return 0;
+        g_companionPadRegistered.store(true, std::memory_order_release);
+        return 1;
+    } catch (...) { return 0; }
+}
+
+extern "C" __declspec(dllexport) std::uint32_t SAD_PollEdgePadActionsV1(
+    const char* provider, std::uint32_t transport) noexcept
+{
+    try {
+        if (!provider) return 0;
+        const auto key=sds::edgeCompanionActions().padProvider(provider);
+        if (key>=sds::EdgeCompanionActions::capacity) return 0;
+        const auto ready=[transport]() noexcept {
+            return (transport==1u || transport==2u) &&
+                sds::edgePhase3TransportMask.load(std::memory_order_acquire)==transport &&
+                sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire) &&
+                sds::edgeLiveWorkerReady.load(std::memory_order_acquire) &&
+                !g_ngPlusTransitionActive.load(std::memory_order_acquire);
+        };
+        auto& mailbox=sds::edgeNativeActionMailbox();
+        DWORD pid=0;
+        if (ready()) {
+            if (auto window=::GetForegroundWindow()) ::GetWindowThreadProcessId(window,&pid);
+            if (pid && pid==::GetCurrentProcessId() && !(::GetAsyncKeyState(VK_MENU)&0x8000)) {
+                const auto buttons=mailbox.pollPad(key,transport);
+                if (ready()) return buttons;
+            }
+        }
+        return mailbox.pollPad(key,0);
+    } catch (...) { return 0; }
+}
+
+extern "C" __declspec(dllexport) std::uint32_t SAD_IsEdgeActionMappedV1(const char* id) noexcept
+{
+    try {
+        const auto active = sds::edgePhase3TransportMask.load(std::memory_order_acquire);
+        if ((active != 1u && active != 2u) ||
+            !sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire) ||
+            !sds::edgeLiveWorkerReady.load(std::memory_order_acquire)) return 0;
+        const auto code = sds::edgeCompanionActions().lookup(id);
+        return code && sds::edgeNativeActionMailbox().companionMapped(code) ? 1u : 0u;
+    } catch (...) { return 0; }
+}
+
+// Poll on the game thread each frame, even when declining the action. The
+// companion applies its own gameplay/menu policy to the consumed press.
+extern "C" __declspec(dllexport) std::uint32_t SAD_TakeEdgeActionV1(const char* id) noexcept
+{
+    try {
+        const auto code = sds::edgeCompanionActions().lookup(id);
+        const auto active = sds::edgePhase3TransportMask.load(std::memory_order_acquire);
+        if (!code || !sds::edgeNativeActionMailbox().takeCompanion(code, active)) return 0;
+        DWORD pid = 0;
+        if (const auto window = ::GetForegroundWindow()) ::GetWindowThreadProcessId(window, &pid);
+        if (pid != ::GetCurrentProcessId() || (::GetKeyState(VK_MENU) & 0x8000) ||
+            !sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire) ||
+            !sds::edgeLiveWorkerReady.load(std::memory_order_acquire) ||
+            g_ngPlusTransitionActive.load(std::memory_order_acquire) ||
+            SFSEMenuFramework::IsAnyBlockingWindowOpened() ||
+            active != sds::edgePhase3TransportMask.load(std::memory_order_acquire)) return 0;
+        return 1;
+    } catch (...) { return 0; }
+}
+
+// Companion interface. The indicator request expires if the publisher stops.
+extern "C" __declspec(dllexport) void SAD_SetCompanionMuteLedV1(unsigned mode) noexcept
+{
+    if (mode <= 2u) sds::companionMuteLed(mode);
+}
+
+// Called on the game thread for an actual press. Null means gameplay.
+// Only return pointers to literals with module lifetime.
+extern "C" __declspec(dllexport) const char* SAD_CompanionGameplayBlockV1() noexcept
+{
+    try {
+        if (!sds::edgePhase3RuntimeEnabled.load(std::memory_order_acquire)) return "unsupported runtime";
+        if (g_ngPlusTransitionActive.load(std::memory_order_acquire)) return "NG+ transition";
+        if (SFSEMenuFramework::IsAnyBlockingWindowOpened()) return "SFSE Menu Framework";
+        auto* ui = RE::UI::GetSingleton();
+        if (!ui) return "UI unavailable";
+        static constexpr const char* blocked[] = {
+            "MainMenu","DataMenu","InventoryMenu","PauseMenu","LoadingMenu",
+            "GalaxyStarMapMenu","StarMapMenu","MonocleMenu","DialogueMenu","DataSlateMenu",
+            "CursorMenu","CharGenMenu","ContainerMenu","BarterMenu","WorkshopMenu",
+            "ShipBuilderMenu","PhotoModeMenu","FavoritesMenu","LockpickingMenu","SecurityMenu",
+            "MessageBoxMenu","TerminalMenu","PowerMenu","PowersMenu","SkillsMenu",
+            "MissionMenu","MissionsMenu","ResearchMenu","CraftingMenu","SleepWaitMenu",
+            "EndGameCreditsMenu","Console","ConsoleMenu","FaderMenu","SettingsMenu",
+            "SaveLoadMenu","SystemMenu","MapMenu","SurfaceMapMenu","BookMenu","TradeMenu"
+        };
+        for (const auto* name : blocked)
+            if (ui->IsMenuOpen(RE::BSFixedString(name))) return name;
+        return ui->IsMenuOpen(RE::BSFixedString("HUDMenu")) ||
+               ui->IsMenuOpen(RE::BSFixedString("SpaceshipHudMenu")) ? nullptr : "no gameplay HUD";
+    } catch (...) { return "UI unavailable"; }
 }

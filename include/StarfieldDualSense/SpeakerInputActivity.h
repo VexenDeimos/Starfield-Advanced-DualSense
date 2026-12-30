@@ -6,19 +6,32 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <string_view>
 
 namespace sds
 {
     enum class SpeakerInputSource : std::uint8_t { DualSense, KeyboardMouse };
 
-    // Device activity is published directly by the physical-input producers.
-    // No native game events, glyph state or synthetic Edge output are used.
+    // Starfield can see the native USB trigger before SAD drains the HID
+    // report. Only a new, enabled attack from the verified DualSense delegate
+    // can give the pad priority. This never creates a weapon or input event.
+    [[nodiscard]] constexpr bool freshUsbR2(bool gamepad, unsigned code,
+        std::string_view action, bool disabled, float value, float held,
+        unsigned device, bool bluetoothReplay) noexcept
+    {
+        return gamepad && code == 10u && action == "PrimaryAttack" && !disabled &&
+            value > 0.0F && value <= 1.0F && held == 0.0F && device != 0 && !bluetoothReplay;
+    }
+
+    // Physical input selects feedback independently of glyph presentation.
     class SpeakerInputActivity
     {
     public:
         void setAutomatic(bool enabled) noexcept
         {
             if (_automatic.exchange(enabled,std::memory_order_acq_rel)!=enabled) {
+                if (enabled && source() == SpeakerInputSource::KeyboardMouse)
+                    _speakerMuteEpoch.fetch_add(1, std::memory_order_release);
                 _epoch.fetch_add(1,std::memory_order_release);
             }
         }
@@ -65,6 +78,12 @@ namespace sds
         }
         [[nodiscard]] SpeakerInputSource source() const noexcept { return _source.load(std::memory_order_acquire); }
         [[nodiscard]] std::uint64_t epoch() const noexcept { return _epoch.load(std::memory_order_acquire); }
+        // Unlike the voice decode epoch, this invalidates ordinary samples
+        // only when a mute begins, even if the pad returns within one buffer.
+        [[nodiscard]] std::uint64_t speakerMuteEpoch() const noexcept
+        {
+            return _speakerMuteEpoch.load(std::memory_order_acquire);
+        }
         [[nodiscard]] bool suppressed() const noexcept
         {
             return _automatic.load(std::memory_order_acquire) && source() == SpeakerInputSource::KeyboardMouse;
@@ -76,10 +95,14 @@ namespace sds
             if (previous != next && next == SpeakerInputSource::KeyboardMouse &&
                 _hapticsAutomatic.load(std::memory_order_acquire))
                 _hapticMuteEpoch.fetch_add(1, std::memory_order_release);
-            if (previous!=next && _automatic.load(std::memory_order_acquire))
+            if (previous!=next && _automatic.load(std::memory_order_acquire)) {
+                if (next == SpeakerInputSource::KeyboardMouse)
+                    _speakerMuteEpoch.fetch_add(1, std::memory_order_release);
                 _epoch.fetch_add(1,std::memory_order_release);
+            }
         }
         std::atomic<std::uint64_t> _epoch{0};
+        std::atomic<std::uint64_t> _speakerMuteEpoch{0};
         std::atomic<std::uint64_t> _hapticMuteEpoch{0};
         std::atomic_bool _automatic{true};
         std::atomic_bool _hapticsAutomatic{true};

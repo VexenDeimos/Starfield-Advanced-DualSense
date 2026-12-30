@@ -480,6 +480,34 @@ namespace sds
             return items;
         }
 
+        // Keep category identity independent of display position or late SFSE
+        // registration. Unavailable saved entries remain editable and round-trip.
+        std::optional<int> chooseEdgeCategory(const char* label, int current,
+                const std::vector<EdgeCompanionActions::Row>& companions) {
+            std::vector<MenuChoice<int>> options{
+                {0,"None"},{3,"Controller"},{6,"Gyro"},{1,"Keyboard"},{2,"Mouse"},{4,"Native Starfield"},{5,"Powers"}};
+            for(const auto& row:companions) {
+                if(std::none_of(options.begin(),options.end(),[&](const auto& o){return o.value==row.category;}))
+                    options.push_back({row.category,row.mod});
+            }
+            std::sort(options.begin()+1,options.end(),[](const auto& a,const auto& b) {
+                return std::string_view(a.label)<b.label;
+            });
+            std::vector<const char*> labels;
+            int index=-1;
+            for(const auto& o:options) {
+                if(o.value==current) index=static_cast<int>(labels.size());
+                labels.push_back(o.label);
+            }
+            if(index<0) {
+                index=static_cast<int>(labels.size());
+                labels.push_back("Unavailable mod");
+            }
+            if(!ImGuiMCP::Combo(label,&index,labels.data(),static_cast<int>(labels.size()),12) ||
+                index<0 || index>=static_cast<int>(options.size())) return std::nullopt;
+            return options[static_cast<std::size_t>(index)].value;
+        }
+
         void renderEdge() {
             const auto config=g_settings->current().edgeMappings;
             if(!g_edgeDraft || g_edgeDraft->saved!=config) {g_edgeDraft.emplace(config);g_edgeResetChoice=EdgeResetChoice::None;}
@@ -528,8 +556,10 @@ namespace sds
             ImGuiMCP::Combo("Edit button",&selected,kEdgeButtonLabels.data(),static_cast<int>(kEdgeButtonLabels.size()));
             if(selected<0 || selected>=static_cast<int>(editor.buttons.size())) selected=0;
             auto& draft=editor.buttons[static_cast<std::size_t>(selected)];
-            constexpr MenuChoice<int> categories[]{
-                {0,"None"},{3,"Controller"},{6,"Gyro"},{1,"Keyboard"},{2,"Mouse"},{4,"Native Starfield"},{5,"Powers"}};
+            auto companions=edgeCompanionActions().menu();
+            std::sort(companions.begin(),companions.end(),[](const auto& a,const auto& b) {
+                return std::string_view(a.action)<b.action;
+            });
             constexpr MenuChoice<int> nonSemantic[]{{0,"None"},{3,"Controller"},{1,"Keyboard"},{2,"Mouse"}};
             ImGuiMCP::TextWrapped("Powers: all 24 Starborn powers. A power must be equipped for mapped powers to work. Uses the current unlocked rank. Locked powers will not cast.");
             ImGuiMCP::TextWrapped("Gyro Toggle: toggle free aiming (While Aiming) or pause/resume automatic activation (Always On or Weapon Drawn). Gyro Hold: motion aiming while held. Both respect Enable Gyro and gameplay context.");
@@ -542,7 +572,7 @@ namespace sds
                 const auto categoryLabel="Target "+suffix+" category";
                 const auto category=otherNative && !edgeSemanticCategory(previous)
                     ? chooseValue(categoryLabel.c_str(),previous,nonSemantic)
-                    : chooseValue(categoryLabel.c_str(),previous,categories);
+                    : chooseEdgeCategory(categoryLabel.c_str(),previous,companions);
                 if(category) {
                     draft.categories[slot]=*category;
                     bool nativeConflict=false;
@@ -552,11 +582,26 @@ namespace sds
                     }
                     if(nativeConflict) {
                         draft.categories[slot]=previous;
-                        setStatus("Only one Native Starfield action, Power or Gyro action is allowed per button. Original draft retained.",NoticeSeverity::Error);
+                        setStatus("Only one Native Starfield, Power, Gyro or mod action is allowed per button. Original draft retained.",NoticeSeverity::Error);
                     } else draft.targets[slot].reset();
                 }
                 if(!draft.categories[slot]) {draft.targets[slot].reset();continue;}
-                const auto& group=edgeMenuItems()[draft.categories[slot]];
+                const auto selectedCategory=draft.categories[slot];
+                std::vector<EdgeMenuItem> modItems;
+                if(selectedCategory>=EdgeCompanionActions::firstCategory) {
+                    for(const auto& row:companions)
+                        if(row.category==selectedCategory)
+                            modItems.push_back({{EdgeTargetKind::NativeAction,row.code},row.action});
+                    const auto current=draft.targets[slot];
+                    if(current && std::none_of(modItems.begin(),modItems.end(),[&](const auto& item) {
+                        return item.target==*current;
+                    })) {
+                        modItems.push_back({*current,edgeTargetName(*current)+" (unavailable)"});
+                        renderNotice(NoticeSeverity::Warning,"This saved mod action is unavailable. It will stay assigned until you change it.");
+                    }
+                }
+                const auto& group=selectedCategory>=EdgeCompanionActions::firstCategory?
+                    modItems:edgeMenuItems()[static_cast<std::size_t>(selectedCategory)];
                 std::vector<EdgeTarget> choices;
                 std::vector<const char*> labels{"Select target..."};
                 choices.reserve(group.size());
@@ -574,6 +619,12 @@ namespace sds
             if(ImGuiMCP::Button("Unassign Selected Button")) draft={};
             for(std::size_t i=0;i<editor.buttons.size();++i) if(const auto* error=editor.buttons[i].error()) {
                 const auto message=std::string(kEdgeButtonLabels[i])+": "+error;
+                renderNotice(NoticeSeverity::Error,message.c_str());
+            }
+            if(const auto duplicates=editor.duplicateCompanions()) {
+                std::string message="Assign each mod action to only one Edge button. Check";
+                for(std::size_t i=0;i<editor.buttons.size();++i)
+                    if(duplicates&(1u<<i)) message+=std::string(" [")+kEdgeButtonLabels[i]+"]";
                 renderNotice(NoticeSeverity::Error,message.c_str());
             }
             const auto candidate=editor.candidate();
@@ -602,7 +653,7 @@ namespace sds
         }
         void renderAbout()
         {
-            ImGuiMCP::TextUnformatted("Starfield Advanced DualSense (SAD) v1.0.0");
+            ImGuiMCP::TextUnformatted("Starfield Advanced DualSense (SAD) v1.0.1");
             ImGuiMCP::TextWrapped(
                 "%s",
                 "Settings for the current Starfield Advanced DualSense runtime.");

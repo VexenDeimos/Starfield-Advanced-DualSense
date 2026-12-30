@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -30,8 +32,17 @@ struct State {
     OutputState output{};
     std::atomic<unsigned> motor{0};
     std::atomic_bool speaker{false};
+    std::atomic_bool fireOnMutedFrame{false}, firstShotQueued{false};
+    std::atomic<unsigned> hardTargetKicks{0};
+    std::function<bool()> firstShot;
     OutputState snapshot() { std::scoped_lock lock(mutex); return output; }
 };
+GameEvent confirmedShot() {
+    GameEvent event{.type=GameEventType::WeaponFired};
+    constexpr std::string_view marker="WeaponFire";
+    std::copy(marker.begin(),marker.end(),event.text.begin());
+    return event;
+}
 class Backend final : public IControllerBackend {
 public:
     explicit Backend(std::shared_ptr<State> state) : state(std::move(state)) {}
@@ -49,7 +60,21 @@ public:
     bool setTriggers(const TriggerEffect& l,const TriggerEffect& r) override {
         std::scoped_lock lock(state->mutex); state->output.leftTrigger=l; state->output.rightTrigger=r; return true;
     }
-    bool setOutputState(const OutputState& output) override { std::scoped_lock lock(state->mutex); state->output=output; return true; }
+    bool setOutputState(const OutputState& output) override {
+        const bool fireNow=output.rightTrigger.mode==TriggerEffectMode::Off &&
+            state->fireOnMutedFrame.exchange(false);
+        {
+            std::scoped_lock lock(state->mutex);
+            const auto& r2=output.rightTrigger;
+            if (r2.mode==TriggerEffectMode::EffectEx && r2.frequency==38 &&
+                state->output.rightTrigger!=r2) ++state->hardTargetKicks;
+            state->output=output;
+        }
+        // Publish the handoff and the real marker together between worker passes.
+        // No timing race between two test threads and no polling for a short pulse.
+        if (fireNow) state->firstShotQueued=state->firstShot();
+        return true;
+    }
     bool setCompatibleRumble(std::uint8_t left,std::uint8_t right) override {
         state->motor=static_cast<unsigned>(left)+static_cast<unsigned>(right); return true;
     }
@@ -66,7 +91,17 @@ void transport(bool bluetooth) {
     auto state=std::make_shared<State>();
     state->bt=bluetooth;
     Config cfg{};
+    std::atomic_bool mouseFirst{true};
     ControllerManager worker(cfg,[state]{return std::make_unique<Backend>(state);},{},20ms,5ms);
+    state->firstShot=[&]{
+        if (mouseFirst.load()) {
+            const bool accepted = worker.enqueue(confirmedShot());
+            activity.dualSense(true,true);
+            return accepted;
+        }
+        activity.dualSense(true,true);
+        return worker.enqueue(confirmedShot());
+    };
     worker.start();
     check(wait([&]{return worker.connected();}),"worker attaches fake transport");
     worker.setControllerSpeakerRoutingEnabled(true);
@@ -75,7 +110,10 @@ void transport(bool bluetooth) {
     std::copy(menu.begin(),menu.end(),closeMenu.text.begin());
     check(worker.enqueue(closeMenu),"main menu close accepted");
     check(worker.enqueue({.type=GameEventType::PlayerHealthChanged,.value=0.7F}),"health event accepted");
-    check(worker.enqueue({.type=GameEventType::WeaponEquipped}),"equip event accepted");
+    GameEvent equip{.type=GameEventType::WeaponEquipped};
+    constexpr std::string_view weapon="Hard Target";
+    std::copy(weapon.begin(),weapon.end(),equip.text.begin());
+    check(worker.enqueue(equip),"equip event accepted");
     check(wait([&]{return state->snapshot().rightTrigger.mode!=TriggerEffectMode::Off && state->speaker;}),"enabled trigger and speaker route applied");
     const auto original=state->snapshot();
     if(bluetooth) {
@@ -100,6 +138,25 @@ void transport(bool bluetooth) {
         check(worker.pulseBluetoothRumble(100,80,800ms),"new controller pulse accepted");
         check(wait([&]{return state->motor>0;}),"new controller pulse reaches output");
     }
+    activity.pc(true,true,true);
+    check(wait([&]{return state->snapshot().rightTrigger.mode==TriggerEffectMode::Off;}),"PC mute established before first-shot test");
+    state->fireOnMutedFrame=true;
+    check(worker.enqueue({.type=GameEventType::PlayerHealthChanged,.value=0.5F}),"queue mouse shot immediately before pad wake");
+    check(wait([&]{return state->firstShotQueued && state->snapshot().rightTrigger==original.rightTrigger;}) &&
+        state->hardTargetKicks==0, "a queued mouse shot cannot kick on controller return");
+    mouseFirst=false;
+    state->firstShotQueued=false;
+    activity.pc(true,true,true);
+    check(wait([&]{return state->snapshot().rightTrigger.mode==TriggerEffectMode::Off;}),"mute again before R2");
+    state->fireOnMutedFrame=true;
+    check(worker.enqueue({.type=GameEventType::PlayerHealthChanged,.value=0.4F}),"request a worker frame while muted");
+    check(wait([&]{return state->firstShotQueued && state->snapshot().rightTrigger==original.rightTrigger;}),
+        "first shot queued and normal trigger resistance restored");
+    check(state->hardTargetKicks==1,bluetooth ? "BT first shot after mouse gives one Hard Target kick" :
+                                               "USB first shot after mouse gives one Hard Target kick");
+    const auto firstCount=state->hardTargetKicks.load();
+    check(worker.enqueue(confirmedShot()) && wait([&]{return state->hardTargetKicks==firstCount+1 &&
+            state->snapshot().rightTrigger==original.rightTrigger;}),"next shot kicks once and returns to resistance");
     activity.pc(true,true,true);
     activity.setFeedbackAutomatic(false,false);
     check(wait([&]{return state->snapshot().rightTrigger==original.rightTrigger;}),"live trigger opt-out preserves configured trigger");

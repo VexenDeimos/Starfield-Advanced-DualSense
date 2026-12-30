@@ -102,6 +102,13 @@ sds::buildUsbOutputReport(const OutputState& state) noexcept
     payload[0x00] = 0x0C;
     payload[0x01] = 0x14;
 
+    // Shared USB/BT payload. Set only the mute LED valid bit, never the
+    // microphone power bit. The Bluetooth wrapper adds its header and CRC.
+    if (state.muteLed != MuteLed::Unmanaged) {
+        payload[0x01] |= 0x01U;
+        payload[0x08] = state.muteLed == MuteLed::On ? 1U : 0U;
+    }
+
     // Adaptive triggers: R2 precedes L2 in the output payload.
     encodeTrigger(payload + 0x0A, state.rightTrigger);
     encodeTrigger(payload + 0x15, state.leftTrigger);

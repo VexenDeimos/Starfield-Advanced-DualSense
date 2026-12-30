@@ -98,6 +98,7 @@ namespace
         std::array<std::atomic<std::uintptr_t>, kMaxTargetHandles> targetHandles{};
         std::atomic<std::uintptr_t> ownHandle{ 0 };
         std::atomic<ULONGLONG> lastArbitrationLogMs{ 0 };
+        std::atomic<sds::MuteLed> lastLoggedIndicator{ sds::MuteLed::Unmanaged };
         std::atomic<std::uint64_t> arbitrationCount{ 0 };
         std::atomic<bool> active{ false };
         std::wstring targetObjectName;
@@ -291,7 +292,12 @@ namespace
         const sds::HidOutputOwnershipResult& result,
         std::uint64_t count) noexcept
     {
-        if (!shouldLogArbitration()) {
+        // Record changes of the requested indicator even between periodic
+        // samples. A native packet without the indicator flag is irrelevant.
+        const bool indicatorTransition = (result.beforeFlags1 & 1U) &&
+            traceState().lastLoggedIndicator.exchange(result.indicatorRequest,
+                std::memory_order_relaxed) != result.indicatorRequest;
+        if (!shouldLogArbitration() && !indicatorTransition) {
             return;
         }
         std::ostringstream out;
@@ -305,6 +311,14 @@ namespace
             << std::setw(2) << static_cast<unsigned>(result.afterFlags0)
             << '/' << std::setw(2) << static_cast<unsigned>(result.afterFlags1)
             << std::dec << " filteredWrites=" << count;
+        if (result.beforeFlags1 & 1U) {
+            out << " usbIndicator=" << (result.indicatorRequest == sds::MuteLed::On ? "on" :
+                result.indicatorRequest == sds::MuteLed::Off ? "off" : "native")
+                << " original=" << static_cast<unsigned>(result.originalIndicator)
+                << " outgoing=" << static_cast<unsigned>(result.sentIndicator)
+                << " audioMuteControl=0x" << std::hex << std::setw(2)
+                << static_cast<unsigned>(result.audioMuteControl);
+        }
         emit(out.str());
     }
 
@@ -882,6 +896,7 @@ void sds::HidWriteTrace::start(void* nativeHandle, LogCallback log) noexcept
         }
 
         state.lastArbitrationLogMs.store(0, std::memory_order_relaxed);
+        state.lastLoggedIndicator.store(sds::MuteLed::Unmanaged, std::memory_order_relaxed);
         state.arbitrationCount.store(0, std::memory_order_relaxed);
         state.active.store(true, std::memory_order_release);
         installIatHooks();

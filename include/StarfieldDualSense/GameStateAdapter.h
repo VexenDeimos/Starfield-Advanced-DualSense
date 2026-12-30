@@ -59,6 +59,9 @@ namespace sds
     using InputPresentationObserver =
         void (*)(InputPresentationDevice) noexcept;
 
+    // Read-only validation against the current native USB delegate.
+    [[nodiscard]] bool activeUsbFeedbackDevice(std::uint32_t device) noexcept;
+
     void setInputPresentationObserver(
         InputPresentationObserver observer) noexcept;
 

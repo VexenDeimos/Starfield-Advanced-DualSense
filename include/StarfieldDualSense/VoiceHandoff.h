@@ -74,12 +74,9 @@ namespace sds
 
             _finishing = pcInput && configured.speakerAutoMuteKeyboardMouse;
             if (_finishing) {
-                // Keep transport power for this segment. The physical input
-                // gate blocks new submissions and normal audio stays audible.
-                live.controllerSpeaker = true;
-                live.speakerMenuSounds = live.speakerScannerUI = live.speakerWeapons = false;
-                live.speakerDigipick = live.speakerCrafting = live.speakerShipSystems = false;
-                live.speakerLandVehicle = live.speakerBoostpack = false;
+                // Keep committed voice playback alive. Admission and the mixer
+                // silence ordinary effects until the next physical pad input.
+                live = configured;
             }
             return live;
         }

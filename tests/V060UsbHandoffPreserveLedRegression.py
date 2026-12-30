@@ -67,7 +67,10 @@ checks = [
     (
         "ordinary USB steady output remains unchanged",
         "auto report = buildUsbOutputReport(output);" in usb
-        and 'return writeReport(report, "steady");' in usb,
+        and ('const bool ok = writeReport(report, "steady");\n'
+             '        if (!speakerRoutingRequested && !presenceOnly && ok) speakerRouteOffConfirmed = true;\n'
+             '        return ok;') in usb
+        and usb.count('writeReport(report, "steady")') == 1,
     ),
     (
         "larger USB HID reports keep Edge padding support",

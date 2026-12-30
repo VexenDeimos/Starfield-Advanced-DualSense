@@ -2625,6 +2625,17 @@ void sds::GameStateAdapter::observeSemanticButton(
             return;
         }
 
+        // The semantic broadcaster runs before the game can emit WeaponFire.
+        // Never infer controller ownership from a shot, a glyph or a held frame.
+        if (button->idCode == 10 && speakerInputActivity().source() == SpeakerInputSource::KeyboardMouse &&
+            freshUsbR2(button->deviceType == RE::InputEvent::DeviceType::kGamepad,
+                static_cast<unsigned>(button->idCode), userEvent, button->disabled, button->value,
+                button->heldDownSecs, static_cast<unsigned>(button->deviceID),
+                g_bluetoothPhysicalBridgeActive.load(std::memory_order_acquire)) &&
+            activeUsbFeedbackDevice(static_cast<std::uint32_t>(button->deviceID))) {
+            speakerInputActivity().dualSense(true, true);
+        }
+
         // Phase 9 B2: bounded read-only reconnaissance for the equipped-power action.
         // Do not infer an injectable action from the control label or a bumper chord.
         if (sds::edgePhase3RuntimeEnabled.load(std::memory_order_relaxed) && userEvent[0] &&

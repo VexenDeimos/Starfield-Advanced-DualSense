@@ -1,6 +1,6 @@
 set_xmakever("3.0.0")
 set_project("StarfieldDualSense")
-set_version("1.0.0")
+set_version("1.0.1")
 set_arch("x64")
 set_languages("c++23")
 set_encodings("utf-8")
@@ -1787,7 +1787,7 @@ if os.isfile("external/CommonLibSF/xmake.lua") then
             author = "AD Mixon",
             description = "Native DualSense support for Starfield on PC"
         })
-        set_version("1.0.0")
+        set_version("1.0.1")
         -- The release script stages a verified copy without changing the player's TOML.
         if is_mode("release") then
             set_values("commonlib.plugin.install", false)
@@ -2690,6 +2690,15 @@ target("sds-v0100-edge-live-config-tests", function()
     add_files("tests/V0100EdgeLiveConfigTest.cpp", "src/core/Config.cpp", "src/core/SettingsService.cpp")
 end)
 
+-- Verify USB and Bluetooth output ownership for the optional companion API.
+target("sds-companion-indicator-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_includedirs("include")
+    add_files("tests/CompanionLedTest.cpp", "src/core/DualSenseReports.cpp", "src/core/BluetoothDualSenseReports.cpp")
+end)
+
 -- Phase 9 B3: exercise the production Edge menu with a local test-only SDK mock.
 target("sds-v0100-edge-reset-menu-tests", function()
     set_kind("binary")
@@ -2770,4 +2779,14 @@ target("sds-v100-automatic-feedback-worker-tests", function()
         "src/windows/ControllerManager.cpp", "src/core/Config.cpp",
         "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp",
         "src/core/Touchpad.cpp", "src/core/DualSenseReports.cpp")
+end)
+
+target("sds-trigger-suppression-v1-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/TriggerSuppressionV1Test.cpp", "src/windows/ControllerManager.cpp",
+        "src/core/Config.cpp", "src/core/EffectsEngine.cpp", "src/core/WeaponProfiles.cpp",
+        "src/core/Touchpad.cpp", "src/core/DualSenseReports.cpp", "src/core/BluetoothDualSenseReports.cpp")
 end)
