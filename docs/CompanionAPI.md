@@ -2,7 +2,7 @@
 
 SAD owns the Edge menu, saved assignments, input handling and controller output. Each compatible plugin supplies its own actions. SAD has no dependency on any of those plugins. The published SAD v1.0.0 DLL predates this interface.
 
-The companion interface ships with SAD v1.0.1. Build from a configured checkout with `.\Build_SAD_v1.0.1_Release.ps1` in PowerShell 7. It runs the release tests, verifies the plugin version and checks the API names. The staged DLL and default TOML are in `dist\SAD_v1.0.1_RC1\SFSE\Plugins`.
+The companion interface was introduced in SAD v1.0.1. Build from a configured checkout with `.\Build_SAD_v1.0.2_Release.ps1` in PowerShell 7. It runs the release tests, verifies the plugin version and checks the API names. The staged DLL and default TOML are in `dist\SAD_v1.0.2_RC2\SFSE\Plugins`.
 
 For local testing in MO2, override the DLL separately and keep a backup of your active TOML. Versions before v1.0.1 cannot interpret new companion assignments. Restore your original configuration if you roll back.
 

@@ -88,6 +88,7 @@ namespace sds
         static constexpr auto kPreTransitionWindow = std::chrono::milliseconds(2000);
         static constexpr auto kPostTransitionWindow = std::chrono::milliseconds(2000);
         static constexpr auto kLandingSequenceMaxDuration = std::chrono::milliseconds(30000);
+        static constexpr auto kDeorbitLandingMaxDuration = std::chrono::milliseconds(90000);
         static constexpr auto kLandingCinematicTailWait = std::chrono::milliseconds(15000);
         static constexpr std::size_t kMaxSamples = 256u;
 
@@ -96,6 +97,15 @@ namespace sds
         void observeMenu(std::string_view menu, bool opened,
             std::chrono::steady_clock::time_point when) noexcept;
         [[nodiscard]] bool requiresWwiseCapture() const noexcept;
+        struct LandingFeedback
+        {
+            bool precisionPoll{ false };
+            bool deorbit{ false };
+            [[nodiscard]] bool active() const noexcept { return precisionPoll || deorbit; }
+        };
+
+        [[nodiscard]] bool confirmDeorbitLanding(bool sharedPlaybackReady) noexcept;
+        [[nodiscard]] LandingFeedback landingFeedback() const noexcept;
         [[nodiscard]] bool requiresPrecisionTouchdownPolling() const noexcept;
         [[nodiscard]] std::optional<ShipLaunchLandingReconBoundary> observeShipState(
             const ShipPropulsionState& state,
@@ -148,11 +158,17 @@ namespace sds
             std::optional<std::int64_t> secondLoadingOpenedDeltaMicros{};
             std::optional<std::int64_t> secondLoadingClosedDeltaMicros{};
             std::optional<std::int64_t> secondFaderClosedDeltaMicros{};
+            bool deorbit{ false };
             bool hudClosedDuringLoad{ false };
             bool hasDiagnosticState{ false };
             ShipPropulsionState diagnosticPreviousState{};
             ShipPropulsionState after{};
             std::vector<ShipLaunchLandingReconSample> samples{};
+
+            [[nodiscard]] auto maxDuration() const noexcept
+            {
+                return deorbit ? kDeorbitLandingMaxDuration : kLandingSequenceMaxDuration;
+            }
         };
 
         static std::int64_t micros(std::chrono::steady_clock::time_point when) noexcept;

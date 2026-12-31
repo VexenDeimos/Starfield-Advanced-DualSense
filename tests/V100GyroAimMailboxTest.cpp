@@ -12,6 +12,7 @@
 
 using namespace sds;
 using namespace std::chrono_literals;
+constexpr GyroSettings kEnabledGyro{.enabled=true};
 struct Rig {
     GyroAimMailbox local;
     GyroAimMailbox& box;
@@ -63,17 +64,48 @@ struct Rig {
         return f;
     }
 };
+void gyroDefaultsTests() {
+    constexpr GyroSettings defaults{};
+    static_assert(!defaults.enabled && defaults.shipGyro && defaults.landVehicleGyro);
+    static_assert(defaults.activation==GyroActivationMode::Aim && defaults.landTiltDrive);
+    assert(loadConfig("").gyro==defaults);
+    assert(loadConfig("GyroEnabled = true\n").gyro==kEnabledGyro);
+    for (auto transport:{ConnectionType::Usb,ConnectionType::Bluetooth}) {
+        for (auto context:{GyroControlContext::OnFoot,GyroControlContext::ShipFlight,GyroControlContext::LandVehicle}) {
+            Rig r;
+            r.transport=transport;
+            r.context=context;
+            auto move=[&] {
+                r.accel={0,8192,0};
+                r.arm();
+                if (context==GyroControlContext::OnFoot) return r.motion(400,-500).moving();
+                if (context==GyroControlContext::ShipFlight) return r.rate(400,-500).moving();
+                r.rate(0,0,0,150);
+                r.accel={-4096,7094,0};
+                return r.rate(0,0,0,150).moving();
+            };
+            assert(!move());
+            r.box.configure(kEnabledGyro);
+            assert(move());
+            r.box.configure(defaults);
+            assert(!r.frame().moving() && !move());
+        }
+    }
+    std::cout<<"PASS gyro defaults, master activation and live reset on foot, in flight and in vehicles on USB/BT\n";
+}
 void vehicleTests() {
     for (auto transport:{ConnectionType::Usb,ConnectionType::Bluetooth}) {
         Rig v;
         v.transport=transport;
         v.context=GyroControlContext::ShipFlight;
+        auto settings=kEnabledGyro;
+        settings.shipGyro=false;
+        v.box.configure(settings);
         v.arm();
-        assert(!v.rate(500,-500).moving()); // default opt-out
-        GyroSettings settings;
+        assert(!v.rate(500,-500).moving()); // explicit ship opt-out
         settings.shipGyro=true;
-        settings.landVehicleGyro=true;
         settings.activation=GyroActivationMode::WeaponDrawn;
+        const auto defaults=settings;
         v.box.configure(settings);
         v.input.l2=0;
         auto ship=v.rate(400,-500);
@@ -96,8 +128,6 @@ void vehicleTests() {
         auto tuned=v.rate(400,-500);
         assert(std::fabs(tuned.x+0.20F)<0.001F && std::fabs(tuned.y+0.075F)<0.001F);
         assert(std::fabs(std::hypot(v.rate(2000,-2000).x,v.rate(2000,-2000).y)-0.25F)<0.001F);
-        auto defaults=GyroSettings{};
-        defaults.shipGyro=true;defaults.landVehicleGyro=true;defaults.activation=GyroActivationMode::WeaponDrawn;
         settings=defaults;v.box.configure(settings);
         assert(ship.activationMode==GyroActivationMode::Always);
         assert(!v.rate(0,0,650).moving()); // ship roll is not yet mapped
@@ -192,15 +222,13 @@ void vehicleTests() {
         v.box.configure(settings);
         assert(!v.rate(500,-500).moving());
     }
-    std::cout<<"PASS vehicle opt-in, flight gates, wheel angle, physical priority, context lease, Edge activation and cancellation on USB/BT\n";
+    std::cout<<"PASS vehicle profile switches, flight gates, wheel angle, physical priority, context lease, Edge activation and cancellation on USB/BT\n";
 }
 void landDriveTests() {
     for (const auto transport:{ConnectionType::Usb,ConnectionType::Bluetooth}) {
         Rig v; v.transport=transport;
         v.context=GyroControlContext::LandVehicle;
-        GyroSettings g;
-        assert(g.landTiltDrive && !g.landVehicleGyro);
-        g.landVehicleGyro=true;
+        auto g=kEnabledGyro;
         g.landSmoothingMs=0.0F;
         v.box.configure(g);
         auto pose=[&](float pitch,float wheel,int n=1) {
@@ -384,8 +412,7 @@ void bluetoothLandCenterTests() {
     constexpr Accel rest{883,7802,-2449};
     constexpr Accel tipped{8,6550,5353}; // +39.3 degrees, mistakenly learned in B4
     constexpr Accel flat{0,8192,0};
-    GyroSettings settings;
-    settings.landVehicleGyro=true;
+    const auto settings=kEnabledGyro;
     for (const int interval:{4,8,12}) {
         Rig v;
         v.context=GyroControlContext::LandVehicle;
@@ -473,7 +500,7 @@ void bluetoothLandCenterTests() {
 void scopedAimTests() {
     for (auto t : {ConnectionType::Usb, ConnectionType::Bluetooth}) {
         for (int entry : {61, 71, 255}) {
-            Rig r; r.transport=t; r.arm();
+            Rig r; r.transport=t; r.box.configure(kEnabledGyro); r.arm();
             r.input.l2=static_cast<std::uint8_t>(entry);
             r.sample(1100,-1400);
             const auto before=r.frame();
@@ -506,7 +533,7 @@ void scopedAimTests() {
             assert(r.motion(900,-900).moving());
         }
         for(int interrupt=0;interrupt<5;++interrupt) {
-            Rig r; r.transport=t; r.arm();
+            Rig r; r.transport=t; r.box.configure(kEnabledGyro); r.arm();
             assert(r.motion(700,-700).moving());
             auto fade=[&] {return r.box.frame(t,true,r.time,r.weapon,r.context,true);};
             assert(!fade().moving());
@@ -516,9 +543,9 @@ void scopedAimTests() {
             case 2: r.time+=100ms; break;
             case 3: r.transport=t==ConnectionType::Usb ? ConnectionType::Bluetooth : ConnectionType::Usb; break;
             case 4: {
-                GyroSettings off; off.enabled=false; r.box.configure(off);
+                r.box.configure(GyroSettings{});
                 assert(!fade().moving());
-                r.box.configure(GyroSettings{}); break;
+                r.box.configure(kEnabledGyro); break;
             }
             }
             r.sample(1500,-1700);
@@ -528,14 +555,14 @@ void scopedAimTests() {
         }
         // A held trigger from outside gameplay must never acquire permission
         // simply because the next frame happens to be a scope fade.
-        Rig cold; cold.transport=t; cold.input.l2=255;
+        Rig cold; cold.transport=t; cold.box.configure(kEnabledGyro); cold.input.l2=255;
         cold.sample(900,-900);
         (void)cold.box.frame(t,true,cold.time,cold.weapon,cold.context,true);
         assert(!cold.motion(900,-900).moving());
         // Other activation modes retain a deliberate Edge pause.
         for(auto mode:{GyroActivationMode::Always,GyroActivationMode::WeaponDrawn}) {
             Rig r; r.transport=t; r.weapon=GyroWeaponState::Drawn;
-            GyroSettings settings; settings.activation=mode; r.box.configure(settings);
+            auto settings=kEnabledGyro; settings.activation=mode; r.box.configure(settings);
             r.arm(); assert(r.rate(600,-700).moving());
             r.box.edgeAction(t,true,true);
             assert(!r.rate(600,-700).moving());
@@ -545,12 +572,12 @@ void scopedAimTests() {
             r.box.edgeAction(t,true,true);
             assert(r.rate(600,-700).moving());
         }
-        Rig range; range.transport=t; range.arm();
+        Rig range; range.transport=t; range.box.configure(kEnabledGyro); range.arm();
         assert(std::fabs(range.motion(0,-2300).x-1.0F)<0.001F);
         assert(std::fabs(range.motion(-2300,0).y+1.0F)<0.001F);
         const auto diagonal=range.motion(2200,-2200);
         assert(std::fabs(std::hypot(diagonal.x,diagonal.y)-1.0F)<0.001F);
-        const auto custom=loadConfig("GyroMaximumSpeed = 0.75\n").gyro;
+        const auto custom=loadConfig("GyroEnabled = true\nGyroMaximumSpeed = 0.75\n").gyro;
         range.box.configure(custom);range.arm();
         const auto old=range.motion(2200,-2200);
         assert(std::fabs(std::hypot(old.x,old.y)-0.75F)<0.001F);
@@ -560,11 +587,13 @@ void scopedAimTests() {
     std::cout<<"PASS scoped fades, full-range on-foot defaults and saved limits on USB and Bluetooth\n";
 }
 int main() {
+    gyroDefaultsTests();
     scopedAimTests();
     bluetoothLandCenterTests();
     vehicleTests();
     landDriveTests();
     Rig r;
+    r.box.configure(kEnabledGyro);
     // Holding L2 when first eligible must never engage without release.
     assert(!r.motion(800,800).moving());
     r.arm();
@@ -635,7 +664,7 @@ int main() {
     // native output and prevent stale motion after editing.
     for(auto t:{ConnectionType::Usb,ConnectionType::Bluetooth}) {
         Rig v;v.transport=t;v.arm();
-        GyroSettings settings{};
+        auto settings=kEnabledGyro;
         settings.horizontalSensitivity=2.0F;settings.verticalSensitivity=0.5F;
         settings.maximumSpeed=1.0F;settings.smoothingMs=0;
         v.box.configure(settings);v.arm();
@@ -649,7 +678,7 @@ int main() {
         assert(std::fabs(std::hypot(mv.x,mv.y)-0.20F)<0.002F);
         settings.deadzone=300;v.box.configure(settings);v.arm();
         assert(!v.motion(200,-200).moving());
-        settings=GyroSettings{};settings.smoothingMs=150;v.box.configure(settings);v.arm();
+        settings=kEnabledGyro;settings.smoothingMs=150;v.box.configure(settings);v.arm();
         v.input.l2=255;v.sample(0,-500);v.sample(0,-500);assert(!v.frame().moving());
         settings.smoothingMs=0;v.box.configure(settings);v.arm();
         v.input.l2=255;v.sample(0,-500);v.sample(0,-500);assert(v.frame().moving());
@@ -668,7 +697,7 @@ int main() {
 
         // Real Edge sessions, transport-local transition ownership, and the
         // actual native mailbox integration (not just direct method calls).
-        Rig e(&gyroAimMailbox());e.transport=t;e.box.suspend(t);settings=GyroSettings{};
+        Rig e(&gyroAimMailbox());e.transport=t;e.box.suspend(t);settings=kEnabledGyro;
         e.box.configure(settings);e.arm();
         EdgeNativeActionMailbox edge;EdgeMappingSession session;EdgeTransitionBatch unused;
         EdgeBindings bindings{};
@@ -757,7 +786,7 @@ int main() {
     }
     for(auto t:{ConnectionType::Usb,ConnectionType::Bluetooth}) {
         Rig w;w.transport=t;
-        GyroSettings drawn{};drawn.activation=GyroActivationMode::WeaponDrawn;
+        auto drawn=kEnabledGyro;drawn.activation=GyroActivationMode::WeaponDrawn;
         w.box.configure(drawn);
         assert(w.box.needsWeaponDrawnState());
         w.weapon=GyroWeaponState::Holstered;w.arm();
@@ -831,24 +860,22 @@ int main() {
     const auto driveConfig=loadConfig("GyroLandDriveDeadzoneDegrees = 20\nGyroLandFullDriveDegrees = 1\nGyroLandMaximumDrive = 2\n");
     assert(driveConfig.gyro.landDriveDeadzoneDegrees==12.0F && driveConfig.gyro.landFullDriveDegrees==15.0F);
     assert(driveConfig.gyro.landMaximumDrive==1.0F);
-    const auto vehicleConfig=loadConfig("GyroShipEnabled = true\nGyroLandVehicleEnabled = true\n");
-    assert(vehicleConfig.gyro.shipGyro && vehicleConfig.gyro.landVehicleGyro);
+    const auto vehicleConfig=loadConfig("GyroEnabled = true\nGyroShipEnabled = false\nGyroLandVehicleEnabled = false\n");
+    assert(vehicleConfig.gyro.enabled && !vehicleConfig.gyro.shipGyro && !vehicleConfig.gyro.landVehicleGyro);
     const auto tuning=loadConfig("GyroShipHorizontalSensitivity = 8.0\nGyroLandFullTurnDegrees = 10.0\nGyroLandDeadzoneDegrees = 45.0\nGyroShipMaximumSpeed = -1.0\n");
     assert(tuning.gyro.shipHorizontalSensitivity==5.0F && tuning.gyro.landFullTurnDegrees==25.0F);
     assert(tuning.gyro.landDeadzoneDegrees==20.0F && tuning.gyro.shipMaximumSpeed==0.0F);
-    assert(!loadConfig("").gyro.shipGyro && !loadConfig("").gyro.landVehicleGyro);
-    assert(loadConfig("").gyro==GyroSettings{});
-    assert(!loadConfig("\xEF\xBB\xBF" "GyroEnabled = false\n").gyro.enabled);
+    assert(loadConfig("\xEF\xBB\xBF" "GyroEnabled = true\n").gyro.enabled);
     assert(loadConfig("GyroHorizontalSensitivity = nan\n").gyro.horizontalSensitivity==1.0F);
     assert(loadConfig("GyroMaximumSpeed = 9\n").gyro.maximumSpeed==1.0F);
-    assert(loadConfig("[[CustomWeapons]]\nGyroEnabled = false\n").gyro.enabled);
+    assert(!loadConfig("[[CustomWeapons]]\nGyroEnabled = true\n").gyro.enabled);
     const auto file=std::filesystem::temp_directory_path()/("sad-gyro-config-"+std::to_string(GyroAimMailbox::Clock::now().time_since_epoch().count())+".toml");
     {std::ofstream out(file);out<<"\xEF\xBB\xBF" "GyroEnabled = true\nEdgeMappingsEnabled = true\nEdgeLeftFn = \"Gyro.Toggle\"\nEdgeRightFn = \"Gyro.Hold\"\n[[CustomWeapons]]\nGyroMaximumSpeed = 0.12 # nested untouched\n";}
     SettingsService service(file);
     assert(service.load());
     const auto mapping=service.current().edgeMappings;
-    assert(service.setBool("GyroShipEnabled",true) && service.setBool("GyroLandVehicleEnabled",true));
-    assert(service.setBool("GyroEnabled",false) && service.setBool("GyroInvertHorizontal",true) && service.setBool("GyroInvertVertical",true));
+    assert(service.setBool("GyroShipEnabled",false) && service.setBool("GyroLandVehicleEnabled",false));
+    assert(service.setBool("GyroEnabled",true) && service.setBool("GyroInvertHorizontal",true) && service.setBool("GyroInvertVertical",true));
     assert(service.setString("GyroActivationMode","Always") && service.setString("GyroAimingSpace","Gravity"));
     assert(service.setFloat("GyroHorizontalSensitivity",2.2F) && service.setFloat("GyroVerticalSensitivity",0.8F));
     assert(service.setFloat("GyroMaximumSpeed",0.5F) && service.setFloat("GyroDeadzone",92.0F) && service.setFloat("GyroSmoothingMs",30.0F));
@@ -869,8 +896,12 @@ int main() {
     assert(service.setString("GyroActivationMode","WeaponDrawn"));
     assert(service.save() && service.reload());
     assert(service.current().gyro.activation==GyroActivationMode::WeaponDrawn);
-    assert(service.current().gyro.shipGyro && service.current().gyro.landVehicleGyro);
+    assert(service.current().gyro.enabled && !service.current().gyro.shipGyro && !service.current().gyro.landVehicleGyro);
     assert(service.current().edgeMappings==mapping);
+    service.resetGyroToDefaults();
+    assert(service.current().gyro==GyroSettings{} && service.current().edgeMappings==mapping);
+    assert(service.save() && service.reload() && service.current().gyro==GyroSettings{});
+    assert(service.setBool("GyroEnabled",true) && service.setBool("GyroShipEnabled",false) && service.setBool("GyroLandVehicleEnabled",false));
     service.resetToDefaults();assert(service.current().gyro==GyroSettings{} && service.current().edgeMappings==mapping);
     assert(service.save() && service.reload() && service.current().gyro==GyroSettings{});
     std::filesystem::remove(file);

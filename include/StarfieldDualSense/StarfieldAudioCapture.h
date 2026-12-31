@@ -38,6 +38,8 @@ namespace sds
         StarfieldAudioCapture(const StarfieldAudioCapture&) = delete;
         StarfieldAudioCapture& operator=(const StarfieldAudioCapture&) = delete;
 
+        // kPostLoad only. Leave the runtime observer detached until start().
+        [[nodiscard]] static bool prepareSharedPlayback() noexcept;
         [[nodiscard]] bool start();
         void stop() noexcept;
         void drainDiagnostics();

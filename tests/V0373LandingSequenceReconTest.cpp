@@ -86,12 +86,17 @@ int main()
         "landing candidate keeps capture through post-load fader tail");
 
     probe.observeMenu("FaderMenu", false, t0 + 5600ms);
-    check(!probe.requiresWwiseCapture(),
-        "fader close releases landing diagnostic capture lease");
+    // Neither fixture supplies a post-load ship sample or a TakeoffMenu event.
+    // These landings finish when the cinematic tail expires after the first fade.
+    constexpr auto tailWait = sds::ShipLaunchLandingReconProbe::kLandingCinematicTailWait;
+    check(probe.requiresWwiseCapture() && !probe.takeReadyReport(t0 + 5600ms + tailWait),
+        "first fader close keeps capture active through the cinematic tail");
 
-    const auto landing = probe.takeReadyReport(t0 + 5601ms);
+    const auto landing = probe.takeReadyReport(t0 + 5601ms + tailWait);
+    check(!probe.requiresWwiseCapture(),
+        "tail expiry releases landing diagnostic capture lease");
     check(landing && landing->type == sds::ShipLaunchLandingTransition::LandingSequence,
-        "hud-close-during-load finalizes a landing-sequence report");
+        "HUD closure during loading yields a landing report after the tail expires");
     check(landing && landing->samples.size() == 5u,
         "landing report retains pre-fader and across-load Wwise evidence");
     if (landing) {
@@ -174,7 +179,7 @@ int main()
     staleMenuProbe.observeMenu("SpaceshipHudMenu", false, t0 + 31500ms);
     staleMenuProbe.observeMenu("LoadingMenu", false, t0 + 32000ms);
     staleMenuProbe.observeMenu("FaderMenu", false, t0 + 32100ms);
-    const auto freshLanding = staleMenuProbe.takeReadyReport(t0 + 32101ms);
+    const auto freshLanding = staleMenuProbe.takeReadyReport(t0 + 32101ms + tailWait);
     check(freshLanding && !freshLanding->galaxyStarMapClosedDeltaMicros,
         "pilot lifecycle clear prevents stale prior-context map timing from contaminating landing report");
 

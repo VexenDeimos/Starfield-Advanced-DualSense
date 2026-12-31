@@ -1,6 +1,7 @@
 #include <StarfieldDualSense/StarfieldAudioCapture.h>
 #include <StarfieldDualSense/SpeakerInputActivity.h>
 #include <StarfieldDualSense/InputDiagnostics.h>
+#include <StarfieldDualSense/WwiseSharedPlayback.h>
 #include <StarfieldDualSense/MusicSelectionRecon.h>
 #include <StarfieldDualSense/UiAudioCandidateCatalog.h>
 #include <StarfieldDualSense/WwiseRemoteVoMirrorGate.h>
@@ -572,6 +573,13 @@ namespace
         RE::BGSAudio::AkExternalSourceInfo*,
         RE::BGSAudio::AkSoundEngine::AkPlayingID);
 
+    namespace shared = sds::sharedPlayback;
+    // Owned for the process lifetime. A later SFSE plugin can retain our entry
+    // point even while the SAD observer is detached or a scene is unloading.
+    std::atomic<bool> g_earlyPlayback{ false };
+    std::atomic<bool> g_stopInstalled{ false };
+    std::atomic<bool> g_playbackObserved{ false };
+    std::atomic<bool> g_stopObserved{ false };
     std::atomic<PostEventFunction> g_originalPostEvent{ nullptr };
     std::atomic<void*> g_captureObserver{ nullptr };
     std::atomic<std::uintptr_t> g_starfieldModuleBase{ 0 };
@@ -747,6 +755,8 @@ struct sds::StarfieldAudioCapture::Impl
     std::atomic<bool> started{ false };
     std::atomic<bool> dialogueMenuActive{ false };
     std::size_t patchedCallsites{ 0 };
+    bool reportedPlayback{ false };
+    bool reportedStop{ false };
 };
 
 namespace
@@ -843,7 +853,8 @@ namespace
         void* cookie,
         std::uint32_t externalCount,
         RE::BGSAudio::AkExternalSourceInfo* externalSources,
-        RE::BGSAudio::AkSoundEngine::AkPlayingID requestedPlayingId)
+        RE::BGSAudio::AkSoundEngine::AkPlayingID requestedPlayingId,
+        std::uintptr_t callsiteRva)
     {
         AudioPostDiagnostic record{};
         bool shouldRecord = false;
@@ -861,15 +872,11 @@ namespace
                     continue;
                 }
 
-                const auto moduleBase = g_starfieldModuleBase.load(std::memory_order_acquire);
-                const auto returnAddress = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
-                const auto callsite = returnAddress >= 5 ? returnAddress - 5 : returnAddress;
-
                 record.sequence = g_diagnosticSequence.fetch_add(1, std::memory_order_relaxed) + 1;
                 record.captureSteadyMicros = std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 record.threadId = ::GetCurrentThreadId();
-                record.callsiteRva = moduleBase && callsite >= moduleBase ? callsite - moduleBase : 0;
+                record.callsiteRva = callsiteRva;
                 record.eventId = eventId;
                 record.gameObjectId = gameObjectId;
                 record.flags = flags;
@@ -935,10 +942,6 @@ namespace
             const auto captureSteadyMicros = std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             const auto threadId = ::GetCurrentThreadId();
-            const auto moduleBase = g_starfieldModuleBase.load(std::memory_order_acquire);
-            const auto returnAddress = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
-            const auto callsite = returnAddress >= 5 ? returnAddress - 5 : returnAddress;
-            const auto callsiteRva = moduleBase && callsite >= moduleBase ? callsite - moduleBase : 0;
 
             if (wantsWeapon || wantsShipWeapon) {
                 weaponRecord.sequence = sequence;
@@ -1117,6 +1120,74 @@ namespace
 
         return returnedPlayingId;
     }
+
+    // Both the direct route and shared routes use the original eight-argument
+    // Wwise ABI. Do not inspect audio or touch any gameplay services before start.
+    template<std::uintptr_t KnownRva>
+    RE::BGSAudio::AkSoundEngine::AkPlayingID postEventEntry(
+        RE::BGSAudio::AkSoundEngine::AkUniqueID eventId,
+        RE::BGSAudio::AkSoundEngine::AkGameObjectID gameObjectId,
+        std::uint32_t flags, void* callback, void* cookie, std::uint32_t externalCount,
+        RE::BGSAudio::AkExternalSourceInfo* externalSources,
+        RE::BGSAudio::AkSoundEngine::AkPlayingID requestedPlayingId)
+    {
+        auto* observer = static_cast<sds::StarfieldAudioCapture::Impl*>(
+            g_captureObserver.load(std::memory_order_acquire));
+        if (!observer || !observer->started.load(std::memory_order_acquire)) {
+            const auto forward = g_originalPostEvent.load(std::memory_order_acquire);
+            if (!forward) return 0;
+            return forward(eventId, gameObjectId, flags, callback, cookie, externalCount,
+                externalSources, requestedPlayingId);
+        }
+
+        const auto site = shared::sourceRva(KnownRva,
+            g_starfieldModuleBase.load(std::memory_order_acquire),
+            reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
+        if constexpr (KnownRva != 0) {
+            auto& seen = KnownRva == shared::play ? g_playbackObserved : g_stopObserved;
+            if (!seen.load(std::memory_order_relaxed)) seen.store(true, std::memory_order_release);
+        }
+        return postEventDiagnosticThunk(eventId, gameObjectId, flags, callback, cookie,
+            externalCount, externalSources, requestedPlayingId, site);
+    }
+
+    template<std::uintptr_t Rva>
+    bool installSharedSite(std::uintptr_t base, std::uintptr_t target)
+    {
+        const auto [text, size] = moduleTextSection(base);
+        return shared::installNative(base, text, size, target, Rva,
+            [](std::uintptr_t address, auto& bytes) { return safeReadValue(address, bytes); },
+            [target]() -> std::uintptr_t {
+                auto& pool = REL::GetTrampoline();
+                // GameStateAdapter normally creates the 1024-byte shared pool
+                // later. Leave enough space for it, the HUD and Edge hooks.
+                if (pool.empty()) pool.create(2048, reinterpret_cast<void*>(target));
+                if (pool.free_size() < 32) return 0;
+                const PostEventFunction entry = &postEventEntry<Rva>;
+                return pool.allocate_branch5(reinterpret_cast<std::uintptr_t>(entry));
+            },
+            [base, target](std::uintptr_t address, auto& bytes) {
+                // Publish a valid forwarding target before the entry is reachable.
+                g_originalPostEvent.store(reinterpret_cast<PostEventFunction>(target), std::memory_order_release);
+                g_starfieldModuleBase.store(base, std::memory_order_release);
+                return REL::WriteSafe(address, bytes.data(), bytes.size());
+            });
+    }
+}
+
+bool sds::StarfieldAudioCapture::prepareSharedPlayback() noexcept
+{
+    if (g_earlyPlayback.load(std::memory_order_acquire)) return true;
+    if (g_captureObserver.load(std::memory_order_acquire)) return false;
+    try {
+        const auto base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+        REL::Relocation<std::uintptr_t> postEvent{ RE::ID::AkSoundEngine::PostEvent };
+        if (!installSharedSite<shared::play>(base, postEvent.address())) return false;
+        g_earlyPlayback.store(true, std::memory_order_release);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 sds::StarfieldAudioCapture::StarfieldAudioCapture(
@@ -1158,6 +1229,31 @@ bool sds::StarfieldAudioCapture::start()
             _impl->log("Starfield audio capture: module/PostEvent relocation unavailable; diagnostic disabled");
         }
         return false;
+    }
+
+    if (g_earlyPlayback.load(std::memory_order_acquire)) {
+        // Never rescan or reclaim the playback call. Its current owner may be
+        // Deorbit or another cooperating wrapper. Only touch the native stop call.
+        if (moduleBase != g_starfieldModuleBase.load(std::memory_order_acquire) ||
+            reinterpret_cast<PostEventFunction>(target) != g_originalPostEvent.load(std::memory_order_acquire)) {
+            if (_impl->log) _impl->log("SAD Deorbit | PostEvent identity changed; forwarding only");
+            return false;
+        }
+        if (!g_stopInstalled.load(std::memory_order_acquire)) {
+            try {
+                g_stopInstalled.store(installSharedSite<shared::stop>(moduleBase, target), std::memory_order_release);
+            } catch (...) {
+                // Keep the existing playback route intact.
+            }
+        }
+        const bool stop = g_stopInstalled.load(std::memory_order_acquire);
+        _impl->patchedCallsites = stop ? 2 : 1;
+        g_captureObserver.store(_impl.get(), std::memory_order_release);
+        _impl->started.store(true, std::memory_order_release);
+        if (_impl->log) _impl->log(stop ?
+            "SAD Deorbit | observer active; playback prepared, stop installed; awaiting events" :
+            "SAD Deorbit | partial capture; stop unavailable or redirected, left untouched");
+        return true;
     }
 
     const auto [textStart, textSize] = moduleTextSection(moduleBase);
@@ -1215,7 +1311,7 @@ bool sds::StarfieldAudioCapture::start()
         return false;
     }
 
-    const auto thunkAddress = reinterpret_cast<std::uintptr_t>(&postEventDiagnosticThunk);
+    const auto thunkAddress = reinterpret_cast<std::uintptr_t>(&postEventEntry<0>);
     const auto branchIsland = trampoline.allocate_branch5(thunkAddress);
     std::vector<std::array<std::uint8_t, 5>> patches;
     patches.reserve(callsites.size());
@@ -1235,6 +1331,11 @@ bool sds::StarfieldAudioCapture::start()
 
     std::size_t patched = 0;
     for (std::size_t i = 0; i < callsites.size(); ++i) {
+        // The full snapshot can be stale if another plugin installed during the scan.
+        std::array<std::uint8_t, 5> current{};
+        const auto address = callsites[i].instructionAddress;
+        if (!safeReadValue(address, current) ||
+            sds::decodeDirectRel32CallTarget(address, current) != target) continue;
         if (!REL::WriteSafe(
                 callsites[i].instructionAddress,
                 patches[i].data(),
@@ -1246,7 +1347,7 @@ bool sds::StarfieldAudioCapture::start()
 
     _impl->patchedCallsites = patched;
     if (patched == 0) {
-        g_originalPostEvent.store(nullptr, std::memory_order_release);
+        // A failed protection restore may still leave callable code. Keep the forwarding target.
         if (_impl->log) {
             _impl->log("Starfield audio capture: PostEvent callsite patching produced no verified hooks; diagnostic disabled");
         }
@@ -1299,6 +1400,18 @@ void sds::StarfieldAudioCapture::drainDiagnostics()
 {
     if (!_impl) {
         return;
+    }
+
+    // Runtime thread only. Registration by itself is not proof of forwarding.
+    if (_impl->log && g_earlyPlayback.load(std::memory_order_acquire)) {
+        if (!_impl->reportedPlayback && g_playbackObserved.load(std::memory_order_acquire)) {
+            _impl->reportedPlayback = true;
+            _impl->log("SAD Deorbit | playback confirmed (Starfield+0xF1C21D)");
+        }
+        if (!_impl->reportedStop && g_stopObserved.load(std::memory_order_acquire)) {
+            _impl->reportedStop = true;
+            _impl->log("SAD Deorbit | stop confirmed (Starfield+0xF1C4AB)");
+        }
     }
 
     AudioPostDiagnostic record{};

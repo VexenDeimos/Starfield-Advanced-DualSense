@@ -7,13 +7,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repoRoot
-$version = '1.0.1'
+$version = '1.0.2'
 $dist = Join-Path $repoRoot 'dist'
 # Retain -SkipBuild for compatibility. Packaging always verifies the tested
 # candidate, even if the caller omits that switch. No xmake is run here.
-$releaseScript = Join-Path $repoRoot 'Build_SAD_v1.0.1_Release.ps1'
+$releaseScript = Join-Path $repoRoot 'Build_SAD_v1.0.2_Release.ps1'
 & $releaseScript -ProjectRoot $repoRoot -VerifyOnly
-$pluginDir = Join-Path $dist 'SAD_v1.0.1_RC1\SFSE\Plugins'
+$pluginDir = Join-Path $dist 'SAD_v1.0.2_RC2\SFSE\Plugins'
 $dll = Join-Path $pluginDir 'StarfieldDualSense.dll'
 $toml = Join-Path $pluginDir 'StarfieldDualSense.toml'
 
@@ -45,11 +45,15 @@ try {
         if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
             throw 'Git is required for the curated source archive. Use -SkipSource only if needed.'
         }
-        $paths = @('src', 'include', 'config', 'docs', 'tests', 'scripts', 'xmake.lua', 'Build_SAD_v1.0.1_Release.ps1', 'README.md', 'CHANGELOG.md', 'LICENSE', '.gitignore')
+        $paths = @('src', 'include', 'config', 'docs', 'tests', 'scripts', 'xmake.lua', 'Build_SAD_v1.0.2_Release.ps1', 'README.md', 'CHANGELOG.md', 'LICENSE', '.gitignore')
         $relativePaths = @(git ls-files --cached --others --exclude-standard '--' @paths)
         if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed.' }
         if ($relativePaths.Count -lt 30) { throw 'Source file list unexpectedly small; refusing incomplete source ZIP.' }
-        foreach ($requiredHeader in @(
+        foreach ($requiredFile in @(
+            'Build_SAD_v1.0.2_Release.ps1',
+            'include/StarfieldDualSense/WwiseSharedPlayback.h',
+            'tests/DeorbitPlaybackTest.cpp',
+            'tests/DeorbitLandingTest.cpp',
             'include/StarfieldDualSense/UsbWriteCompletion.h',
             'include/StarfieldDualSense/TouchpadBindings.h',
             'include/StarfieldDualSense/LandVehicleSpeakerAudio.h',
@@ -64,8 +68,8 @@ try {
             'include/StarfieldDualSense/TriggerSuppressionAPI.h',
             'src/windows/TriggerSuppression.h'
         )) {
-            if ($relativePaths -notcontains $requiredHeader) {
-                throw "Required source header missing from archive: $requiredHeader"
+            if ($relativePaths -notcontains $requiredFile) {
+                throw "Required source file missing from archive: $requiredFile"
             }
         }
         foreach ($rel in $relativePaths) {
@@ -83,7 +87,7 @@ try {
         }
     }
 
-    $saved = Get-Content -LiteralPath (Join-Path $dist 'SAD_v1.0.1_RC1\SHA256.json') -Raw | ConvertFrom-Json
+    $saved = Get-Content -LiteralPath (Join-Path $dist 'SAD_v1.0.2_RC2\SHA256.json') -Raw | ConvertFrom-Json
     if ((Get-FileHash -LiteralPath (Join-Path $plugins 'StarfieldDualSense.dll') -Algorithm SHA256).Hash -ne $saved.DllSHA256 -or
         (Get-FileHash -LiteralPath (Join-Path $plugins 'StarfieldDualSense.toml') -Algorithm SHA256).Hash -ne $saved.TomlSHA256) {
         throw 'The staged release differs from the tested files.'

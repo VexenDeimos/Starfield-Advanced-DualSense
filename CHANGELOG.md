@@ -1,3 +1,15 @@
+## 1.0.2
+
+### Deorbit compatibility
+
+- Restored Wwise playback events when using Deorbit, including reload and boostpack haptics, ship weapon feedback and supported controller speaker audio.
+- Started rumble and adaptive trigger resistance earlier on detected Deorbit landings and kept them active through the longer descent. Touchdown triggers a single impact and releases both triggers.
+- Kept standard landing timing for other trips. Existing TOML files remain compatible. No separate Deorbit patch is required.
+
+### Gyro defaults
+
+- Gyro now starts off. **Reset Gyro to SAD Defaults** restores the same settings as the supplied TOML. Turn on **Enable Gyro** to use L2 aiming on foot and motion controls in ships and land vehicles. Existing saved preferences still take precedence.
+
 ## 1.0.1
 
 ### First shot after mouse input

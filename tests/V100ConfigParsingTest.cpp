@@ -1,7 +1,10 @@
 #include "StarfieldDualSense/Config.h"
 
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <string>
 #include <string_view>
 
 namespace
@@ -24,9 +27,26 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     const auto defaults = sds::loadConfig("");
+    const sds::GyroSettings gyroDefaults{};
+    expect(!gyroDefaults.enabled && gyroDefaults.shipGyro && gyroDefaults.landVehicleGyro,
+        "gyro starts off with ship and land vehicle profiles selected");
+    expect(defaults.gyro == gyroDefaults && sds::Config::defaults().gyro == gyroDefaults,
+        "empty config and missing file use the same gyro defaults");
+    if (argc > 1) {
+        // The release build passes the actual TOML being staged with the DLL.
+        std::ifstream input(argv[1], std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(input)), {});
+        expect(input.is_open() && !input.bad() && !text.empty() &&
+            sds::loadConfig(text).gyro == gyroDefaults,
+            "shipped TOML matches every built-in gyro setting");
+    }
+    const auto customGyro = sds::loadConfig(
+        "GyroEnabled = true\nGyroShipEnabled = false\nGyroLandVehicleEnabled = false\n");
+    expect(customGyro.gyro.enabled && !customGyro.gyro.shipGyro && !customGyro.gyro.landVehicleGyro,
+        "explicit gyro preferences override the new defaults");
     expect(near(defaults.speakerVolume, 0.8F) && near(defaults.speakerLandVehicleVolume, 0.7F) &&
            near(defaults.speakerBoostpackVolume, 1.0F) && near(defaults.speakerWeaponsVolume, 1.0F) &&
            near(defaults.speakerSlateVolume, 1.0F) && near(defaults.speakerRadioVolume, 1.0F) &&

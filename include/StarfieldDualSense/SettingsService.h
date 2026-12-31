@@ -25,7 +25,7 @@ namespace sds
 
     inline constexpr std::array<SettingDescriptor, 112>
         kSettingDescriptors{{
-            { "GyroEnabled", "Enable Gyro", "Enable motion aiming. When off, both Edge gyro actions are disabled.", SettingApplyMode::Live },
+            { "GyroEnabled", "Enable Gyro", "Master switch for aiming, ship and land vehicle gyro. When off, motion controls and both Edge gyro actions are disabled.", SettingApplyMode::Live },
             { "GyroActivationMode", "Activation Mode", "While Aiming uses physical L2. Always On works throughout eligible on-foot gameplay. Weapon Drawn activates while a melee or ranged weapon is in your hands, including aiming.", SettingApplyMode::Live },
             { "GyroHorizontalSensitivity", "Horizontal Sensitivity", "Controls left/right motion speed. 1.00 matches the original gyro tuning.", SettingApplyMode::Live },
             { "GyroVerticalSensitivity", "Vertical Sensitivity", "Controls up/down motion speed. 1.00 matches the original gyro tuning.", SettingApplyMode::Live },

@@ -338,7 +338,28 @@ int main(int argc,char** argv){
     const auto beforeRecenter=read();
     frame("Recenter Land Tilt");
     check(read()==beforeRecenter,"recentering has no TOML side effects");
-    frame("Reset Gyro to SAD Defaults");check(g_settings->current().gyro==GyroSettings{} && parseEdgeMappingConfig(read())==last,"Gyro-only reset preserves Edge mappings");
+    frame("Enable Gyro");
+    frame("Ship Gyro");
+    frame("Land Vehicle Gyro");
+    const auto edited = loadConfig(read()).gyro;
+    check(edited.enabled && !edited.shipGyro && !edited.landVehicleGyro,
+        "opposite gyro preferences are saved before reset");
+    static std::optional<GyroSettings> liveGyro;
+    g_apply = [](const Config& c) noexcept { liveGyro = c.gyro; };
+    frame("Reset Gyro to SAD Defaults");
+    g_apply = nullptr;
+    const auto reset = g_settings->current().gyro;
+    check(!reset.enabled && reset.shipGyro && reset.landVehicleGyro &&
+        reset == GyroSettings{} && liveGyro == reset, "reset immediately applies all gyro defaults");
+    const auto savedGyro = read();
+    check(loadConfig(savedGyro).gyro == reset && savedGyro.find("GyroEnabled = false") != std::string::npos &&
+        savedGyro.find("GyroShipEnabled = true") != std::string::npos &&
+        savedGyro.find("GyroLandVehicleEnabled = true") != std::string::npos,
+        "reset writes all three gyro switches");
+    frame("Reload from TOML");
+    check(g_settings->current().gyro == reset && parseEdgeMappingConfig(read()) == last &&
+        g_settings->current().shipEngineHapticsMode == ShipEngineHapticsMode::BoostOnly,
+        "gyro-only reset persists and preserves Edge mappings and ship haptics");
     activeTab="Diagnostics";frame();
     check(shown("Debug Logging") && shown("Keep Log History"),"Diagnostics has both logging controls");
     const bool debug = g_settings->current().debugLogging;
@@ -348,7 +369,7 @@ int main(int argc,char** argv){
     frame("Keep Log History");
     check(!g_settings->restartRequired() && !loadConfig(read()).keepLogHistory,"history can return to overwrite");
     activeTab="About";frame();
-    check(shown("Starfield Advanced DualSense (SAD) v1.0.1"),"About shows the release version");
+    check(shown("Starfield Advanced DualSense (SAD) v1.0.2"),"About shows the release version");
     activeTab="Edge";
     auto missing=last;
     missing.bindings[3]=*edgeParseBinding("\"Mod.Sample.ToggleFocus\"");

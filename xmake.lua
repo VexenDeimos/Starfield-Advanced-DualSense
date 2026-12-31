@@ -1,6 +1,6 @@
 set_xmakever("3.0.0")
 set_project("StarfieldDualSense")
-set_version("1.0.1")
+set_version("1.0.2")
 set_arch("x64")
 set_languages("c++23")
 set_encodings("utf-8")
@@ -110,6 +110,21 @@ local core_sources = {
 
 
 
+
+target("sds-deorbit-landing-tests", function()
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    add_includedirs("include")
+    add_files("tests/DeorbitLandingTest.cpp", "src/core/ShipLaunchLandingReconProbe.cpp")
+end)
+
+target("sds-deorbit-playback-tests", function()
+    set_kind("binary")
+    set_default(false)
+    add_includedirs("include")
+    add_files("tests/DeorbitPlaybackTest.cpp", "src/core/InputDiagnostics.cpp")
+end)
 
 target("sds-v0383-land-vehicle-physics-tests", function()
     set_kind("binary")
@@ -1787,7 +1802,7 @@ if os.isfile("external/CommonLibSF/xmake.lua") then
             author = "AD Mixon",
             description = "Native DualSense support for Starfield on PC"
         })
-        set_version("1.0.1")
+        set_version("1.0.2")
         -- The release script stages a verified copy without changing the player's TOML.
         if is_mode("release") then
             set_values("commonlib.plugin.install", false)

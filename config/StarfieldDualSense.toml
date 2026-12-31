@@ -1,7 +1,7 @@
-# Starfield DualSense v1.0.1
+# Starfield DualSense v1.0.2
 
 # Gyro aiming. Choose "Aim" (L2), "Always" or "WeaponDrawn".
-GyroEnabled = true
+GyroEnabled = false
 GyroActivationMode = "Aim"
 GyroHorizontalSensitivity = 1.0
 GyroVerticalSensitivity = 1.0
@@ -15,8 +15,8 @@ GyroInvertVertical = false
 GyroAimingSpace = "Controller"
 
 # Ship and land vehicle controls also require GyroEnabled.
-GyroShipEnabled = false
-GyroLandVehicleEnabled = false
+GyroShipEnabled = true
+GyroLandVehicleEnabled = true
 GyroShipHorizontalSensitivity = 2.0
 GyroShipVerticalSensitivity = 2.0
 GyroShipMaximumSpeed = 1.0

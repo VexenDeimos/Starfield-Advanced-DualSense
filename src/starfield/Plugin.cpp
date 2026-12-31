@@ -115,7 +115,7 @@ extern "C" __declspec(dllexport) const char* SAD_CompanionGameplayBlockV1() noex
 
 namespace
 {
-    constexpr std::string_view kVersion = "1.0.1";
+    constexpr std::string_view kVersion = "1.0.2";
     std::atomic_bool g_companionPadRegistered{false};
     constexpr std::uint32_t kShipWeaponCaptureProbeLimit = 256;
     constexpr std::uint32_t kShipEmReconLogLimit = 512;
@@ -155,6 +155,8 @@ namespace
     std::unique_ptr<sds::GameStateAdapter> g_gameState;
     std::unique_ptr<sds::FireMarkerBridge> g_fireMarkerBridge;
     std::unique_ptr<sds::StarfieldAudioCapture> g_audioCapture;
+    bool g_checkSharedPlayback{ false };
+    std::atomic_bool g_deorbitPlaybackReady{ false };
     std::unique_ptr<sds::MusicReconProbe> g_musicRecon;
     std::shared_ptr<sds::ShipWeaponSemanticCache> g_shipWeaponSemanticCache;
     sds::ShipBallisticFireGate g_shipBallisticFireGate;
@@ -6030,17 +6032,20 @@ if (connected && g_controller->bluetoothTransport()) {
             const bool pilotActiveForShipPoll = g_shipPilotActive.load(std::memory_order_acquire);
             const bool launchLandingReconEnabled =
                 g_shipLaunchLandingReconEnabled.load(std::memory_order_acquire);
-            const bool precisionTouchdownPoll = launchLandingReconEnabled &&
-                g_shipLaunchLandingReconProbe.requiresPrecisionTouchdownPolling();
+            // Early feedback never enables precision sampling across world teardown.
+            const auto feedback = launchLandingReconEnabled ?
+                g_shipLaunchLandingReconProbe.landingFeedback() :
+                sds::ShipLaunchLandingReconProbe::LandingFeedback{};
+            const bool precisionTouchdownPoll = feedback.precisionPoll;
 
-            if (precisionTouchdownPoll &&
+            if (feedback.active() &&
                 g_shipLaunchLandingRumblePhase.load(std::memory_order_acquire) == ShipLaunchLandingRumblePhase::None) {
                 startShipLaunchLandingHaptics(ShipLaunchLandingRumblePhase::Landing);
-            } else if (!precisionTouchdownPoll &&
+            } else if (!feedback.active() &&
                 g_shipLaunchLandingRumblePhase.load(std::memory_order_acquire) == ShipLaunchLandingRumblePhase::Landing) {
                 stopShipLaunchLandingHaptics("landing-cancelled");
             }
-            maybeStartShipTakeoffRumble(pilotActiveForShipPoll, precisionTouchdownPoll);
+            maybeStartShipTakeoffRumble(pilotActiveForShipPoll, feedback.active());
 
             if (pilotActiveForShipPoll) {
                 if (const auto propulsion = g_gameState->pollShipPropulsionState()) {
@@ -6110,6 +6115,10 @@ if (connected && g_controller->bluetoothTransport()) {
                     if (const auto boundary =
                         g_shipLaunchLandingReconProbe.observeShipState(*landingDiagnostic, diagnosticWhen)) {
                         logShipLaunchLandingBoundary(*boundary);
+                        if (feedback.deorbit && boundary->type == sds::ShipLaunchLandingTransition::Touchdown) {
+                            stopShipLaunchLandingHaptics("landing-sequence-end");
+                            dispatchShipTouchdownHaptic(*boundary, diagnosticWhen);
+                        }
                     }
                 }
             }
@@ -7413,7 +7422,14 @@ if (connected && g_controller->bluetoothTransport()) {
                     }());
                 g_audioCapture->setWeaponSfxDiscoveryArmed(captureArmed);
             }
-            return g_eventRouter && g_eventRouter->dispatch(std::move(event));
+            const bool pilotReset = event.type == sds::GameEventType::ShipPilotInvalidated;
+            const bool dispatched = g_eventRouter && g_eventRouter->dispatch(std::move(event));
+            // The reset silences flight feedback. Arm landing only after it is dispatched.
+            if (dispatched && pilotReset && g_shipLaunchLandingReconProbe.confirmDeorbitLanding(
+                    g_deorbitPlaybackReady.load(std::memory_order_acquire))) {
+                pluginLog("SAD Deorbit | Deorbit landing confirmed after pilot reset | timeoutMs=90000");
+            }
+            return dispatched;
         };
 
         g_gameState = std::make_unique<sds::GameStateAdapter>(
@@ -8158,12 +8174,12 @@ if (connected && g_controller->bluetoothTransport()) {
                     pluginLog("Ship EM haptics: ACTIVE control=R2 authority=exact-player-Wwise+nearby-R2 forwardFirstShot=hardware-alias+180ms-real-R2 cadence=native-heartbeat sameObject=yes event=0x7A1A570C haptic=discrete-electrical-pulse pulseMs=75 pulseGain=0.70 continuousEM=no trigger=light-electrical-break triggerStart=72 triggerMs=90 tactileRetune=r1 triggerRearm=r2 partialRelease=48 neutralRefresh=one-cycle menuMute=DataMenu,PauseMenu ballisticBaseline=r6-frozen laserBaseline=v0365-r2-frozen particleBaseline=v0367-frozen missileBaseline=v0369-frozen reconEvidence=v0370");
                 }
                 if (shipLaunchLandingReconEnabled) {
-                    pluginLog("Ship launch/landing recon: ACTIVE reconDiagnosticOnly=yes authority=pilot-landed-state+menu-lifecycle transitions=takeoff:true-to-false,touchdown:false-to-true landingLifecycle=first-fader-load-hud-close-load-close-fader-close+post-load-touchdown-state+bounded-tail docked=suppressed Wwise=zero-external takeoffPreMs=2000 takeoffPostMs=2000 touchdownPostMs=2000 landingMaxMs=30000 cinematicTailWaitMs=15000 maxSamples=256 postLoadTouchdownState=fresh-player-pilot-read-only touchdownPrecisionPoll=runtime-tick-after-first-fader-close precisionEnds=touchdown-or-cancel crossLoadingCapture=diagnostic-only controllerOutput=launch-landing-rumble+touchdown-haptic propulsion=unchanged shipWeaponBaselines=ballistic-r6,laser-r2,particle-v0367,missile-v0369,em-v0371-r2");
+                    pluginLog("Ship launch/landing recon: ACTIVE reconDiagnosticOnly=yes authority=pilot-landed-state+menu-lifecycle transitions=takeoff:true-to-false,touchdown:false-to-true landingLifecycle=first-fader-load-hud-close-load-close-fader-close+post-load-touchdown-state+bounded-tail docked=suppressed Wwise=zero-external takeoffPreMs=2000 takeoffPostMs=2000 touchdownPostMs=2000 landingMaxMs=30000 deorbitMaxMs=90000 cinematicTailWaitMs=15000 maxSamples=256 postLoadTouchdownState=fresh-player-pilot-read-only touchdownPrecisionPoll=runtime-tick-after-first-fader-close precisionEnds=touchdown-or-cancel crossLoadingCapture=diagnostic-only controllerOutput=launch-landing-rumble+touchdown-haptic propulsion=unchanged shipWeaponBaselines=ballistic-r6,laser-r2,particle-v0367,missile-v0369,em-v0371-r2");
                     if (shipTouchdownHapticsEnabled) {
                         pluginLog("Ship touchdown haptics: ACTIVE authority=landing-sequence-landed-false-to-true haptic=ShipTouchdownThump durationMs=100 gain=0.90 adaptiveTrigger=none speaker=none lightbar=white-amber-flash WwiseAuthority=none precisionPoll=runtime-tick-until-touchdown");
                     }
                     if (shipBallisticHapticsEnabled) {
-                        pluginLog("Ship launch/landing haptics: ACTIVE body=ShipBoost gain=1.00 level=1.00 triggers=both-EffectEx-sustained start=64 forces=220/255/210 frequency=24 takeoffStart=landed+non-docked+FaderMenu-without-TakeoffMenu takeoffStop=next-FaderMenu-open-after-first-close loadingFallback=yes timeout=30s landingStart=precision-touchdown-tail landingStop=landing-sequence-end touchdownThump=unchanged-100ms-0.90 speaker=none lightbar=takeoff-blue-cyan+landing-amber+touchdown-white");
+                        pluginLog("Ship launch/landing haptics: ACTIVE body=ShipBoost gain=1.00 level=1.00 triggers=both-EffectEx-sustained start=64 forces=220/255/210 frequency=24 takeoffStart=landed+non-docked+FaderMenu-without-TakeoffMenu takeoffStop=next-FaderMenu-open-after-first-close loadingFallback=yes timeout=30s landingStart=precision-touchdown-tail deorbitStart=paired-playback+loading-reset landingStop=landing-sequence-end touchdownThump=unchanged-100ms-0.90 speaker=none lightbar=takeoff-blue-cyan+landing-amber+touchdown-white");
                     }
                 }
                 if (remoteVoCaptureEnabled) {
@@ -8330,6 +8346,15 @@ if (connected && g_controller->bluetoothTransport()) {
         }
 
         if (message->type == SFSE::MessagingInterface::kPostLoad) {
+            // All SFSE plugins are now present. Deorbit installs during data load
+            // and forwards the playback call it found. Never modify Deorbit.dll.
+            if (g_checkSharedPlayback && ::GetModuleHandleW(L"Deorbit.dll")) {
+                const bool prepared = sds::StarfieldAudioCapture::prepareSharedPlayback();
+                g_deorbitPlaybackReady.store(prepared, std::memory_order_release);
+                pluginLog(prepared ?
+                    "SAD Deorbit | playback prepared at kPostLoad; waiting for runtime" :
+                    "SAD Deorbit | early playback unavailable or already redirected; using normal scan");
+            }
             sds::registerSettingsMenu(std::filesystem::path(kConfigPath), pluginLog, applyImmediateLiveSettings, applyEdgeLiveSettings);
             return;
         }
@@ -8402,11 +8427,12 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
 {
     const auto settings = readStartupSettings();
     SFSE::Init(sfse, { .logName = "StarfieldDualSense", .logRotate = settings.config.logBackupCount() });
-    REX::INFO("SAD v1.0.1 | first R2 feedback | Companion and trigger suppression APIs V1");
-    REX::INFO("SAD v1.0.1 | KeepLogHistory={} | log backups={}",
+    REX::INFO("SAD v1.0.2 | Deorbit compatibility | Companion and trigger suppression APIs V1");
+    REX::INFO("SAD v1.0.2 | KeepLogHistory={} | log backups={}",
         settings.config.keepLogHistory, settings.config.logBackupCount());
     const auto edgeRuntime = sfse->RuntimeVersion();
     const bool edgeSupported = edgeRuntime == REL::Version{1, 16, 244, 0};
+    g_checkSharedPlayback = edgeSupported && settings.config.operatingMode == sds::OperatingMode::Full;
     sds::edgePhase3RuntimeEnabled.store(edgeSupported, std::memory_order_release);
     REX::INFO("EDGE PHASE3: runtime={} menu=Inventory/Map combat=live-held build=7 edge-snapshot=USB+BT metadata=neutral-status+gamepad-debounce usb-presentation=isolated aim-cadence=runtime-tick(USB+BT)", edgeSupported ? "supported" : "unsupported-disabled");
     REX::INFO("EDGE PHASE4 B2: USB reconnect ownership refresh=500,1500ms; controller dispatch unchanged");

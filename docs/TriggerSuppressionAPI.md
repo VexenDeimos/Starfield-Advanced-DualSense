@@ -1,12 +1,12 @@
 # Adaptive trigger suppression API V1
 
-SAD v1.0.1 includes both the [Edge action and indicator
+SAD v1.0.2 includes both the [Edge action and indicator
 API](CompanionAPI.md) and the trigger suppression API. A client can use either
 one independently. The controller log says `SAD trigger API V1 available`.
 The trigger API has no TOML settings.
 
-Build SAD from its source root with `.\Build_SAD_v1.0.1_Release.ps1` in PowerShell 7.
-For testing, use `dist\SAD_v1.0.1_RC1\SFSE\Plugins\StarfieldDualSense.dll`
+Build SAD from its source root with `.\Build_SAD_v1.0.2_Release.ps1` in PowerShell 7.
+For testing, use `dist\SAD_v1.0.2_RC2\SFSE\Plugins\StarfieldDualSense.dll`
 as a separate override of the existing SAD DLL. Disable that override to
 return to the previous version. The original v1.0.0 release lacks this API.
 

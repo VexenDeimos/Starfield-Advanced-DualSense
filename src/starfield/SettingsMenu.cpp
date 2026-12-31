@@ -653,7 +653,7 @@ namespace sds
         }
         void renderAbout()
         {
-            ImGuiMCP::TextUnformatted("Starfield Advanced DualSense (SAD) v1.0.1");
+            ImGuiMCP::TextUnformatted("Starfield Advanced DualSense (SAD) v1.0.2");
             ImGuiMCP::TextWrapped(
                 "%s",
                 "Settings for the current Starfield Advanced DualSense runtime.");

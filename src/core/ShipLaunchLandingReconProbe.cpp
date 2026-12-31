@@ -274,6 +274,15 @@ void sds::ShipLaunchLandingReconProbe::expireLandingSequenceIfNeededLocked(
         return;
     }
 
+    // The seated menu can open a frame before the landed sample. Never use the
+    // menu to synthesize a touchdown. Release quietly if the sample never comes.
+    if (landingSequence_->deorbit && landingSequence_->takeoffMenuOpenedDeltaMicros &&
+        nowMicros - landingSequence_->boundaryMicros -
+            *landingSequence_->takeoffMenuOpenedDeltaMicros > 1'000'000) {
+        cancelLandingSequenceLocked();
+        return;
+    }
+
     if (landingSequence_->faderClosedDeltaMicros &&
         !landingSequence_->takeoffMenuOpenedDeltaMicros &&
         !landingSequence_->hasDiagnosticState) {
@@ -296,7 +305,7 @@ void sds::ShipLaunchLandingReconProbe::expireLandingSequenceIfNeededLocked(
     }
 
     const auto maxMicros = std::chrono::duration_cast<std::chrono::microseconds>(
-        kLandingSequenceMaxDuration).count();
+        landingSequence_->maxDuration()).count();
     if (nowMicros - landingSequence_->boundaryMicros <= maxMicros) {
         return;
     }
@@ -319,6 +328,14 @@ void sds::ShipLaunchLandingReconProbe::observeMenu(
         std::scoped_lock lock(mutex_);
         const auto nowMicros = micros(when);
         expireLandingSequenceIfNeededLocked(nowMicros);
+
+        // A new trip or return to the main menu ends an interrupted Deorbit descent.
+        if (opened && landingSequence_ && landingSequence_->deorbit &&
+            !landingSequence_->touchdownObservedDeltaMicros &&
+            (menu == "MainMenu" || menu == "GalaxyStarMapMenu" ||
+                (menu == "LoadingMenu" && landingSequence_->loadingClosedDeltaMicros))) {
+            cancelLandingSequenceLocked();
+        }
 
         if (menu == "GalaxyStarMapMenu") {
             galaxyStarMapOpen_ = opened;
@@ -436,16 +453,71 @@ bool sds::ShipLaunchLandingReconProbe::requiresWwiseCapture() const noexcept
     }
 }
 
-bool sds::ShipLaunchLandingReconProbe::requiresPrecisionTouchdownPolling() const noexcept
+bool sds::ShipLaunchLandingReconProbe::confirmDeorbitLanding(bool sharedPlaybackReady) noexcept
+{
+    if (!sharedPlaybackReady) {
+        return false;
+    }
+    try {
+        std::scoped_lock lock(mutex_);
+        // Only arm after the pilot reset. The DLL can also be present on ordinary landings.
+        if (!landingSequence_ || pilotActive_ || menuBlocked_ || !loadingOpen_ ||
+            !faderOpen_ || galaxyStarMapOpen_ || takeoffMenuOpen_) {
+            return false;
+        }
+        auto& trip = *landingSequence_;
+        if (trip.deorbit || trip.before.landed || trip.before.docked ||
+            trip.touchdownObservedDeltaMicros || trip.faderClosedDeltaMicros ||
+            !trip.galaxyStarMapClosedDeltaMicros || trip.faderOpenedDeltaMicros != 0 ||
+            !trip.loadingOpenedDeltaMicros || *trip.loadingOpenedDeltaMicros < 0 ||
+            *trip.loadingOpenedDeltaMicros > 500'000) {
+            return false;
+        }
+
+        // Deorbit 1.2 plays these two events together about 1.4 s before the fade.
+        // Require successful playback in flight after the map closed. Neither a
+        // cruise event alone nor the module name changes the normal sequence.
+        constexpr std::uint32_t cruiseEnter = 0x0FDE5DFCu;
+        constexpr std::uint32_t freelanesEnterNoOcc = 0xAE4F2BD8u;
+        std::optional<std::int64_t> cruiseAt;
+        for (const auto& s : trip.samples) {
+            if (s.phase != ShipLaunchLandingReconPhase::PreBoundary ||
+                !s.spaceshipHudOpen || s.galaxyStarMapOpen || s.faderOpen ||
+                s.loadingOpen || s.takeoffMenuOpen || s.callsiteRva != 0xF1C21Du ||
+                s.gameObjectId != 3 || !s.returnedPlayingId ||
+                s.deltaMicros < *trip.galaxyStarMapClosedDeltaMicros ||
+                s.deltaMicros > -500'000) {
+                continue;
+            }
+            if (s.eventId == cruiseEnter) {
+                cruiseAt = s.deltaMicros;
+            } else if (s.eventId == freelanesEnterNoOcc && cruiseAt &&
+                s.deltaMicros >= *cruiseAt && s.deltaMicros - *cruiseAt <= 50'000) {
+                trip.deorbit = true;
+                return true;
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+sds::ShipLaunchLandingReconProbe::LandingFeedback
+sds::ShipLaunchLandingReconProbe::landingFeedback() const noexcept
 {
     try {
         std::scoped_lock lock(mutex_);
-        return landingSequence_ &&
-            landingSequence_->faderClosedDeltaMicros.has_value() &&
-            !landingSequence_->touchdownObservedDeltaMicros.has_value();
+        if (landingSequence_ && !landingSequence_->touchdownObservedDeltaMicros) {
+            return { landingSequence_->faderClosedDeltaMicros.has_value(), landingSequence_->deorbit };
+        }
     } catch (...) {
-        return false;
     }
+    return {};
+}
+
+bool sds::ShipLaunchLandingReconProbe::requiresPrecisionTouchdownPolling() const noexcept
+{
+    return landingFeedback().precisionPoll;
 }
 
 std::optional<sds::ShipLaunchLandingReconBoundary>
@@ -576,7 +648,7 @@ void sds::ShipLaunchLandingReconProbe::observeWwise(
         if (landingSequence_) {
             const auto delta = eventMicros - landingSequence_->boundaryMicros;
             const auto maxMicros = std::chrono::duration_cast<std::chrono::microseconds>(
-                kLandingSequenceMaxDuration).count();
+                landingSequence_->maxDuration()).count();
             if (delta >= 0 && delta <= maxMicros) {
                 appendSampleLocked(
                     landingSequence_->samples,

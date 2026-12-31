@@ -7,7 +7,7 @@ namespace sds {
 enum class GyroActivationMode { Aim, Always, WeaponDrawn };
 enum class GyroAimingSpace { Controller, Gravity };
 struct GyroSettings {
-    bool enabled{true};
+    bool enabled{false};
     GyroActivationMode activation{GyroActivationMode::Aim};
     float horizontalSensitivity{1.0F};
     float verticalSensitivity{1.0F};
@@ -17,9 +17,9 @@ struct GyroSettings {
     bool invertHorizontal{false};
     bool invertVertical{false};
     GyroAimingSpace aimingSpace{GyroAimingSpace::Controller};
-    // Vehicle motion is opt-in and independent of the on-foot activation mode.
-    bool shipGyro{false};
-    bool landVehicleGyro{false};
+    // Both vehicle profiles are selected but inactive until the master switch is on.
+    bool shipGyro{true};
+    bool landVehicleGyro{true};
     float shipHorizontalSensitivity{2.0F};
     float shipVerticalSensitivity{2.0F};
     float shipMaximumSpeed{1.0F};

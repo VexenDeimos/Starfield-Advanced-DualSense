@@ -1,6 +1,6 @@
 # Starfield Advanced DualSense (SAD)
 
-[![Version](https://img.shields.io/badge/version-1.0.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.2-blue)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](#requirements)
 [![Controller](https://img.shields.io/badge/controller-DualSense-003087)](#requirements)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-00599C)](xmake.lua)
@@ -8,11 +8,11 @@
 
 Starfield Advanced DualSense is an SFSE plugin for **Starfield on Windows**. It connects directly to a DualSense or DualSense Edge over USB or Bluetooth. Feel the trigger resistance change when you switch weapons, hear a passing pilot through the controller speaker, and use the controller's motion sensors to line up a shot.
 
-**New in v1.0.1** · [Optional mod actions on DualSense Edge](#companion-mods) · [First-shot feedback after mouse input](#switching-between-controller-and-keyboard)
+**New in v1.0.2** · SAD now shares audio events with Deorbit and keeps landing feedback active through the longer descent.
 
 **Features** · [Gyro aiming and vehicle controls](#gyro) · [Four programmable Edge buttons](#dualsense-edge) · [24 Starborn power shortcuts on Edge](#starborn-powers) · [Independent speaker levels](#controller-speaker) · [Automatic input switching](#switching-between-controller-and-keyboard)
 
-[Installation](#installation) · [Upgrading](#upgrading-from-v100) · [Touchpad](#touchpad-controls) · [Custom weapons](#custom-weapons) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
+[Installation](#installation) · [Upgrading](#upgrading-from-v101) · [Touchpad](#touchpad-controls) · [Custom weapons](#custom-weapons) · [Troubleshooting](#troubleshooting) · [Changelog](CHANGELOG.md)
 
 ## Requirements
 
@@ -38,6 +38,12 @@ Starfield\Data\SFSE\Plugins\StarfieldDualSense.toml
 
 For in-game controls, open **SFSE Menu Framework → Starfield Advanced DualSense → Settings**. The separate [SFSE Menu Framework compatibility patch](https://github.com/VexenDeimos/SFSE-Menu-Framework-DualSense-Compatibility) supports native DualSense navigation and the default double-press **Options** shortcut. Keep the original framework installed, enable its controller input, and set `PlayStationIcons=1` in `SFSEMenuFramework.ini` for PlayStation prompts.
 
+## Upgrading from v1.0.1
+
+Update `StarfieldDualSense.dll` and keep your existing TOML. Deorbit support is built in. No extra patch or configuration is needed. If you previously modified `Deorbit.dll` as a workaround, restore the original DLL from the mod author.
+
+With Deorbit enabled, SAD detects its landing sequence and starts rumble and trigger resistance during re-entry. Both continue until touchdown. Standard landings keep their usual timing.
+
 ## Upgrading from v1.0.0
 
 Keep your existing TOML. SAD v1.0.1 needs no new settings for companion mods or first-shot feedback. Install each compatible patch separately, alongside its original mod. Back up your configuration before saving new Edge assignments if you plan to switch back to v1.0.0.
@@ -47,19 +53,19 @@ Keep your existing TOML. SAD v1.0.1 needs no new settings for companion mods or 
 Back up the **active** `StarfieldDualSense.toml` before updating. With MO2, check which mod supplies the file. Keep your existing TOML to preserve personal settings and `[[CustomWeapons]]` entries, or start with the included file and copy your custom entries to the end.
 
 - **Edge users** · If your old file has no Edge keys, the extra buttons start unassigned. To use the four included shortcuts, choose **Edge → Restore SAD Defaults → Confirm Restore SAD Defaults**. This replaces all four Edge assignments and leaves other settings alone. Without the framework, copy the five Edge lines shown [below](#dualsense-edge).
-- **Gyro** · Aiming with physical L2 is enabled by default. Turn off **Gyro → Enable Gyro** if you prefer stick-only aiming. Ship and land vehicle motion controls start off.
+- **Gyro** · Gyro starts off if your configuration has no gyro settings. Enable it under **Gyro → Enable Gyro** to use motion controls on foot, in ships and in land vehicles.
 - **Voice and volume** · If the new keys are missing, SAD starts radio at your previous shared voice setting and custom weapons at your previous weapon volume. You can now adjust them separately.
 - **Manual configuration** · Place global keys above the first `[[CustomWeapons]]` block. Edit an existing key in place. Duplicate or invalid Edge entries can disable an assignment.
 
 ## Gyro
 
-Hold the controller comfortably with the face buttons up. With the supplied configuration, hold **L2** and turn the controller left or right to aim horizontally. Tilt the front edge up or down to adjust elevation. Use the right stick for a broad turn, then ease off the stick and use motion for the last few degrees. This also works at full scope zoom.
+To use motion controls with the included TOML, turn on **Gyro → Enable Gyro**. Hold the controller comfortably with the face buttons up. Hold **L2** and turn the controller left or right to aim horizontally. Tilt the front edge up or down to adjust elevation. Use the right stick for a broad turn, then ease off the stick and use motion for the last few degrees. This also works at full scope zoom.
 
 ### On-foot controls
 
 | Setting | Shipped value | How to tune it |
 | --- | --- | --- |
-| Enable Gyro | On | Master switch for on-foot, ship, rover and Edge gyro controls. |
+| Enable Gyro | Off | Master switch for on-foot, ship, rover and Edge gyro controls. |
 | Activation Mode | While Aiming (L2) | Hold physical L2, choose **Always On** for continuous on-foot aiming, or **Weapon Drawn** for hip fire and aiming with a ranged or melee weapon in hand. |
 | Horizontal Sensitivity | 1.0 | Raise it to turn farther left or right with the same motion. |
 | Vertical Sensitivity | 1.0 | Adjust pitch without changing the horizontal response. |
@@ -70,11 +76,13 @@ Hold the controller comfortably with the face buttons up. With the supplied conf
 | Invert Vertical | Off | Reverse up and down. |
 | Aiming Space | Controller-relative | Use the controller's own axes. **Gravity-relative** keeps horizontal aiming aligned with the world when you angle the controller. |
 
-Manual values for `GyroActivationMode` are `"Aim"`, `"Always"` and `"WeaponDrawn"`. For `GyroAimingSpace`, use `"Controller"` or `"Gravity"`. **Reset Gyro to SAD Defaults** restores all three gyro profiles and preserves Edge assignments.
+Manual values for `GyroActivationMode` are `"Aim"`, `"Always"` and `"WeaponDrawn"`. For `GyroAimingSpace`, use `"Controller"` or `"Gravity"`.
+
+**Reset Gyro to SAD Defaults** restores and saves all three gyro profiles. It turns off **Enable Gyro**, selects **While Aiming (L2)** and leaves **Ship Gyro** and **Land Vehicle Gyro** checked. Edge assignments and other settings stay unchanged.
 
 ### Ships and land vehicles
 
-Keep **Enable Gyro** on and enable the profile you want. Each works independently of the on-foot activation mode.
+The included TOML selects both vehicle profiles. They stay inactive until you turn on **Enable Gyro**. You can then turn either profile off independently. The on-foot activation mode only affects aiming on foot.
 
 - **Ship Gyro** controls pitch and yaw in flight. Horizontal and vertical sensitivity both start at 2.0. Adjust the ship's maximum speed, deadzone, smoothing and axis inversion separately from on-foot aiming.
 - **Land Vehicle Gyro** steers the REV-8. Hold the controller upright like a steering wheel, with the buttons facing you and both grips level. Center the left stick and hold still for half a second, then turn to steer. The right stick still controls the camera.
@@ -313,7 +321,7 @@ For developers, use Windows x64, Git, Visual Studio with the MSVC C++23 tools, P
 .\scripts\build.ps1
 ```
 
-The bootstrap scripts prepare CommonLibSF and the pinned Vorbis decoder inputs. The regular build helper supports `-Install` for development. The v1.0.1 release helper, `Build_SAD_v1.0.1_Release.ps1`, runs 30 test targets and saves a Windows x64 Release DLL, stock TOML and checksum manifest. Its `-VerifyOnly` option checks a saved candidate without building. Add `-InstalledDll` with a path to compare a deployed copy.
+The bootstrap scripts prepare CommonLibSF and the pinned Vorbis decoder inputs. The regular build helper supports `-Install` for development. The v1.0.2 release helper, `Build_SAD_v1.0.2_Release.ps1`, runs the release tests, checks the Windows and SFSE versions and verifies the compiled About label. It saves the Windows x64 Release DLL, stock TOML and checksum manifest under `dist\SAD_v1.0.2_RC2`. Its `-VerifyOnly` option checks a saved candidate without building. Add `-InstalledDll` with a path to compare a deployed copy.
 
 The project keeps implementation in `src/`, headers in `include/`, configuration in `config/`, build helpers in `scripts/` and regression coverage in `tests/`. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
